@@ -133,7 +133,7 @@ test('a turn started from queued messages takes the newest token among them', ()
 })
 
 test('the search door takes the thread from the tools token and the action token from the thread', () => {
-  const index = readFileSync(join(root, 'src', 'index.ts'), 'utf8')
+  const index = readFileSync(join(root, 'src', 'app.ts'), 'utf8')
   const start = index.indexOf('async function sandboxSearch')
   const door = index.slice(start, index.indexOf('\n}\n', start))
   assert.match(door, /'tools'\)/)

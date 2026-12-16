@@ -2,7 +2,7 @@
  * The rules for Slack code channels, a BETA Slack feature: a channel bound to one agent session,
  * with tabs the agent writes (an HTML page, a diff, Block Kit) and a session status. Slack's methods
  * are `agents.conversations.*` and `agents.sessions.*`, scope `code_channels:manage`. The door is
- * POST /sandbox/code-channel in src/index.ts, and the sandbox command is `code-channel` in
+ * POST /sandbox/code-channel in src/app.ts, and the sandbox command is `code-channel` in
  * box/tools.mjs.
  *
  * 1. A CLOSED ACTION SET. create, post, view, status, archive and summary, nothing else. There is
@@ -15,7 +15,7 @@
  *    channel opened from a thread can never open the next one in a loop.
  * 4. THE CONTEXT ROOT NEVER STARTS A TURN. Slack posts a "Context from #origin" message at the top
  *    of a new code channel, as the person who opened it, quoting the origin message, @mention and
- *    all. It is recognised by the block ids Slack stamps on it and skipped (src/index.ts).
+ *    all. It is recognised by the block ids Slack stamps on it and skipped (src/app.ts).
  * 5. `post` WRITES ONLY INTO OUR OWN CODE CHANNEL. Slack answers `agents.conversations.listViews`
  *    only for a code channel this app is the agent of, so that is asked first. The other actions
  *    rely on Slack's own agent check.

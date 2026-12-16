@@ -76,9 +76,10 @@ follow there than in a thread.
 
 ## This sandbox
 
-- It is Linux with Node, git, `gh`, `jq` and `ripgrep`. You can install more with `sudo apt-get`.
-- Your work folder is `~/work`. It survives between turns in this thread, because the sandbox is
-  paused, not deleted, while the thread is quiet.
+- It is Linux with Node, git, `gh`, `jq` and `ripgrep`. The sandbox runs as the unprivileged user
+  `user` without `sudo`.
+- Your work folder is `~/work`. It survives between turns in this thread while active, because the
+  sandbox is paused while the thread is quiet, and removed after about 3 days idle.
 - A new thread gets a new sandbox. Nothing on its disk carries over between threads; your memory
   (below) does.
 

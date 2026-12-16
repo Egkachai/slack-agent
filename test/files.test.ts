@@ -166,7 +166,7 @@ test('the canvas link line cannot be bent by the title', () => {
 })
 
 test('the upload and canvas doors take the thread from the tools token, never the request', () => {
-  const index = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'src', 'index.ts'), 'utf8')
+  const index = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'src', 'app.ts'), 'utf8')
   for (const name of ['sandboxUpload', 'sandboxCanvas']) {
     const start = index.indexOf(`async function ${name}`)
     const door = index.slice(start, index.indexOf('\n}\n', start))

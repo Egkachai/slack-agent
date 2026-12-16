@@ -8,11 +8,12 @@ import type { Env } from './env.ts'
  * picked when they installed the App. That is the whole reach of the bot on GitHub: no personal
  * token, nothing that outlives the turn by more than the hour.
  *
- * The App is REQUIRED: the bot's memory lives in a repo it reaches through the App (src/memory.ts).
+ * The App is required for GitHub-backed memory and for sandbox GitHub access. Local-git memory needs neither.
  */
 
 /** What is missing for GitHub and the memory repo, as sentences. Empty when all is set. */
-export function githubMissing(env: Pick<Env, 'GITHUB_APP_ID' | 'GITHUB_APP_PRIVATE_KEY' | 'MEMORY_REPO'>): string[] {
+export function githubMissing(env: Pick<Env, 'GITHUB_APP_ID' | 'GITHUB_APP_PRIVATE_KEY' | 'MEMORY_REPO'> & { MEMORY_BACKEND?: string }): string[] {
+  if (env.MEMORY_BACKEND === 'local-git') return []
   const missing: string[] = []
   if (!env.GITHUB_APP_ID || !env.GITHUB_APP_PRIVATE_KEY) {
     missing.push('Set GITHUB_APP_ID and GITHUB_APP_PRIVATE_KEY: the GitHub App is required (see "GitHub App" in the README).')

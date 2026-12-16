@@ -6,7 +6,7 @@
   "description": "@mention it in Slack and it runs Claude Code in a cloud sandbox, then replies in the thread. Runs on Cloudflare Workers.",
   "license": "MIT",
   "engines": {
-    "node": ">=22.6"
+    "node": ">=22.13"
   },
   "scripts": {
     "setup": "node --experimental-strip-types --no-warnings scripts/setup.mjs",

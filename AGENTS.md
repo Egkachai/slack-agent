@@ -8,7 +8,8 @@ paste a secret into the chat; secrets go in `.env.setup`.
 
 - Run `npm test`, `npm run typecheck` and `npm run scan` before you commit.
 - `src/thread.ts` holds the thread rules as plain functions. Change the rules there and add a test in
-  `test/thread.test.ts`; `src/thread-state.ts` only stores data and calls them.
+  `test/thread.test.ts`; `src/thread-controller.ts` stores data and calls them, with the Cloudflare
+  wrapper in `src/thread-state.ts`.
 - Mid-turn follow-ups (rule 7 in `src/thread.ts`) are never lost: one counts as answered only when
   the sandbox says Claude took it AND the turn answered; every other path puts it back in `pending`.
   Keep it that way. The sandbox half is `box/inbox.mjs` + `box/inbox-hook.mjs` (`test/inbox.test.ts`,
@@ -50,11 +51,13 @@ paste a secret into the chat; secrets go in `.env.setup`.
   `src/sandbox.ts` they are spread FIRST into the runner's envs so no built-in can be overridden,
   and reserved names are refused (`checkSecretName`). Never return a value to a page or a log.
 - Memory (`src/memory.ts`, `src/memory-store.ts`, `box/memory.mjs`) is Claude Code's own auto memory
-  kept in the `MEMORY_REPO` git repo, one folder per channel. The Worker picks the folder from the
-  token's channel and commits through GitHub's API with a token for that repo only; the sandbox never
-  gets a token that reaches it (`mintTurnToken` in `src/github.ts` leaves it out). Keep both, or one
-  channel could read another's, private ones included. The GitHub App and `MEMORY_REPO` are required
-  (`githubMissing`). Do not add a memory skill or recall tool: auto memory already loads the index.
+  kept one folder per channel in either `MEMORY_REPO` through GitHub's API or, with
+  `MEMORY_BACKEND=local-git`, a local bare repo. The Worker picks the folder from the token's channel.
+  The GitHub backend uses a token for that repo only; the sandbox never gets a token that reaches it
+  (`mintTurnToken` in `src/github.ts` leaves it out). Keep both boundaries, or one channel could read
+  another's, private ones included. The GitHub App and `MEMORY_REPO` are required for GitHub-backed
+  memory (`githubMissing`), not for local-git. Do not add a memory skill or recall tool: auto memory
+  already loads the index.
 - Routines (`src/routines.ts` rules, `src/routine-store.ts` D1, `src/routine-fire.ts` the sweep,
   `box/tools.mjs routine`): the routine's channel comes from the tools token and every sandbox query
   is scoped to it, so a thread only sees its own channel's routines. The Cron Trigger
@@ -62,7 +65,9 @@ paste a secret into the chat; secrets go in `.env.setup`.
   (routine, due time) row, which the unique key lets through once; it then moves the routine on
   whether or not it won, so a dead sweep never leaves one stuck. Each run posts a new root message
   and starts its turn through the thread's Durable Object (`acceptRoutineRun` in `src/thread.ts`).
-  No limits on count or frequency, by decision; do not add any.
+  Cloudflare has no count or frequency limits by default. Node defaults to 15-minute spacing, 10
+  routines per channel and 30 overall; the `MIN_ROUTINE_INTERVAL_MINUTES`, `MAX_ROUTINES_PER_CHANNEL`
+  and `MAX_ROUTINES_TOTAL` environment variables override them.
 - Following PRs (`src/pr-follow.ts` rules, `src/pr-follow-store.ts` D1, `src/pr-follow-fire.ts` the
   webhook and the sweep, `box/tools.mjs follow-pr`): `POST /github/webhook` checks GitHub's
   HMAC-SHA256 over the raw body with `GITHUB_WEBHOOK_SECRET` before reading anything, and refuses
@@ -88,10 +93,12 @@ paste a secret into the chat; secrets go in `.env.setup`.
 - The web UI (`/ui`, `src/ui-routes.ts`, rules in `src/ui.ts`, pages in `ui/`) lives on its own
   custom domain, `UI_HOST` (rule 5 in `src/ui.ts`): Access cannot cover only `/ui` on workers.dev,
   where Slack and GitHub stay. Every UI link uses `uiOrigin(env)`, never the request's origin, and on
-  any other host `/ui` only redirects there. It is behind Cloudflare Access, and EVERY `/ui` request (pages, script and API) is checked by `accessIdentity`
+  any other host `/ui` only redirects there. Cloudflare mode checks every request with `accessIdentity`
   (`src/access.ts`: RS256 against the team's keys, `iss` from `ACCESS_TEAM_DOMAIN`, `aud` =
-  `ACCESS_AUD`, time window) before anything else; unset vars refuse everyone. Never add a password,
-  cookie or dev-mode bypass. Writes are same-origin JSON POSTs (`checkWrite`). The pages put data on
+  `ACCESS_AUD`, time window); unset vars refuse everyone. Tailscale mode uses its signed, revocable
+  session cookie or verified Tailscale identity headers; only `/ui/auth` redeems a one-time token
+  before that check. Never add a password or dev-mode bypass. Writes are same-origin JSON POSTs
+  (`checkWrite`). The pages put data on
   the page as text only (no `innerHTML`; `test/ui.test.ts` checks), and the CSP allows only the
   Worker's own scripts. Channel secrets stay write-only: never return a value from the API.
 - The transcript page reads the R2 backups (each is the whole session so far, `ui/transcript.js`

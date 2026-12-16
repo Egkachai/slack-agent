@@ -1,15 +1,10 @@
 import { Sandbox as E2BSandbox } from 'e2b'
 import { Sandbox as ImpelloSandbox } from '@impello/sdk'
-import AGENT_INSTRUCTIONS from '../box/CLAUDE.md'
-import RUNNER from '../box/run-turn.mjs'
-import PROGRESS from '../box/progress.mjs'
-import INBOX from '../box/inbox.mjs'
-import INBOX_HOOK from '../box/inbox-hook.mjs'
-import FILES from '../box/files.mjs'
-import TOOLS from '../box/tools.mjs'
-import MEMORY from '../box/memory.mjs'
+import { getBoxAssets } from './assets.ts'
 import type { ManifestEntry } from './files.ts'
+import type { ModelRunner } from './models.ts'
 import { idlePauseMs, maxTurnMs, type Env } from './env.ts'
+import { launchDockerTurn, pauseDockerSandbox, wipeDockerAgyToken } from './sandbox-docker.ts'
 
 /**
  * The sandbox provider seam. E2B and Impello speak the same API (Impello's SDK is a clone of
@@ -52,6 +47,7 @@ export const TOOLS_PATH = `${AGENT_DIR}/tools.mjs`
 /** Memory: the runner imports memory.mjs to pull and push the channel's notes (src/memory.ts). */
 const MEMORY_PATH = `${AGENT_DIR}/memory.mjs`
 const INSTRUCTIONS_PATH = `${HOME}/.claude/CLAUDE.md`
+const GEMINI_INSTRUCTIONS_PATH = `${HOME}/.gemini/GEMINI.md`
 
 /**
  * How long a sandbox may run before the provider pauses it on its own. This is a BACKSTOP: the
@@ -103,11 +99,17 @@ async function getOrCreateSandbox(env: Env, channel: string, threadTs: string) {
 
 /** Pauses the thread's sandbox if it has one. Finds it by id and never connects (connect resumes). */
 export async function pauseThreadSandbox(env: Env, channel: string, threadTs: string) {
+  if ((env.SANDBOX_PROVIDER ?? '').toLowerCase() === 'docker') return pauseDockerSandbox(env, channel, threadTs)
   const id = await findSandboxId(env, channel, threadTs)
   if (!id) return
   const { Sandbox, conn } = provider(env)
   await Sandbox.pause(id, conn)
   console.log(`paused sandbox ${id} for ${channel}:${threadTs}`)
+}
+
+/** Removes any injected agy OAuth token from the thread's Docker container. */
+export async function wipeThreadAgyToken(env: Env, channel: string, threadTs: string) {
+  if ((env.SANDBOX_PROVIDER ?? '').toLowerCase() === 'docker') return wipeDockerAgyToken(env, channel, threadTs)
 }
 
 export interface Launch {
@@ -130,8 +132,9 @@ export interface Launch {
   toolsToken: string
   /** The files the turn's messages carried, each with its download grant (src/files.ts). */
   files: ManifestEntry[]
-  /** The Claude model id for `claude --model`. */
+  /** The model id and executable for this turn. */
   model: string
+  runner: ModelRunner
   claudeEnvs: Record<string, string>
   /** The channel's secrets (src/channels.ts), for Claude. Only this channel's. */
   channelEnvs: Record<string, string>
@@ -146,6 +149,8 @@ export interface Launch {
  * Worker waits for Claude, which is why a turn can run far longer than any Worker request.
  */
 export async function launchTurn(env: Env, launch: Launch) {
+  if ((env.SANDBOX_PROVIDER ?? '').toLowerCase() === 'docker') return launchDockerTurn(env, launch)
+  const { AGENT_INSTRUCTIONS, GEMINI_INSTRUCTIONS, RUNNER, PROGRESS, INBOX, INBOX_HOOK, FILES, TOOLS, MEMORY } = getBoxAssets()
   const sandbox = await getOrCreateSandbox(env, launch.channel, launch.threadTs)
   const promptPath = `${AGENT_DIR}/prompt-${launch.turnId}.txt`
   // The runner deletes it once the files are down: the grants in it are not Claude's business.
@@ -162,6 +167,7 @@ export async function launchTurn(env: Env, launch: Launch) {
     { path: TOOLS_PATH, data: TOOLS },
     { path: MEMORY_PATH, data: MEMORY },
     { path: INSTRUCTIONS_PATH, data: AGENT_INSTRUCTIONS },
+    { path: GEMINI_INSTRUCTIONS_PATH, data: GEMINI_INSTRUCTIONS },
     { path: promptPath, data: launch.prompt },
     ...(launch.files.length ? [{ path: manifestPath, data: JSON.stringify(launch.files) }] : []),
   ])
@@ -204,6 +210,7 @@ export async function launchTurn(env: Env, launch: Launch) {
       AGENT_API_URL: launch.origin,
       AGENT_TOOLS_TOKEN: launch.toolsToken,
       CLAUDE_MODEL: launch.model,
+      AGENT_RUNNER: launch.runner,
       TURN_DEADLINE: String(launch.deadline),
       SLACK_CHANNEL: launch.channel,
       SLACK_THREAD_TS: launch.threadTs,

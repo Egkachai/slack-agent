@@ -43,7 +43,7 @@ export async function fireRoutine(env: Env, routine: RoutineRow, runId: string) 
     return
   }
 
-  // The channel's default model, unless the routine names its own. A failed read means opus.
+  // The channel's default model, unless the routine names its own. A failed read means hydrogen.
   const settings = await channelSettings(env, channel).catch(() => null)
   const msg = { ts: threadTs, user: routine.created_by ?? 'unknown', text: runPrompt(routine) }
   const thread = threadStub(env, channel, threadTs)

@@ -8,8 +8,8 @@ import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { sweepRoutines } from '../src/routine-fire.ts'
-import { claimRun, createRoutine, deleteRoutine, dueRoutines, getRoutine, listRoutines, listRuns, setRoutineStatus, updateRoutine } from '../src/routine-store.ts'
-import { checkRoutineAction, checkTimezone, escapeSlack, nextRunAt, parseCron, runHeader, runPrompt, type Cron } from '../src/routines.ts'
+import { claimRun, createRoutine, deleteRoutine, dueRoutines, getRoutine, listRoutines, listRuns, RoutineLimitError, setRoutineStatus, updateRoutine } from '../src/routine-store.ts'
+import { checkRoutineAction, checkRoutineFrequency, checkTimezone, escapeSlack, nextRunAt, parseCron, routineMinIntervalMinutes, runHeader, runPrompt, type Cron } from '../src/routines.ts'
 import { abortStart, acceptRoutineRun, authorView, emptyThread, finish, type ThreadData } from '../src/thread.ts'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
@@ -101,13 +101,30 @@ test('a create is checked: prompt, cron that fires, time zone, model', () => {
   assert.equal(checkRoutineAction({ action: 'create', prompt: 'x'.repeat(4001), cron: '0 9 * * *' }).ok, false)
   assert.equal(checkRoutineAction({ action: 'create', prompt: 'x', cron: 'every monday' }).ok, false)
   assert.equal(checkRoutineAction({ action: 'create', prompt: 'x', cron: '0 9 * * *', timezone: 'Nowhere' }).ok, false)
-  assert.equal(checkRoutineAction({ action: 'create', prompt: 'x', cron: '0 9 * * *', model: 'gpt' }).ok, false)
+  const unknownModel = checkRoutineAction({ action: 'create', prompt: 'x', cron: '0 9 * * *', model: 'gpt' })
+  assert.equal(unknownModel.ok, false)
+  assert.ok(!unknownModel.ok && unknownModel.error.includes('Use `neon`, `hydrogen`, `carbon`, `opus`, `sonnet`, `haiku`, `agy-opus`, `agy-sonnet`'))
   const never = checkRoutineAction({ action: 'create', prompt: 'x', cron: '0 9 30 2 *' })
   assert.ok(!never.ok && never.error.includes('never fires'))
 })
 
-test('no limit on frequency: every minute is allowed', () => {
+test('no limit on frequency by default: every minute is allowed', () => {
   assert.equal(checkRoutineAction({ action: 'create', prompt: 'x', cron: '* * * * *' }).ok, true)
+})
+
+test('a positive minimum interval rejects closer runs and allows exact spacing', () => {
+  const now = at('2026-10-30T08:00:30Z')
+  assert.match(checkRoutineFrequency(cron('*/5 * * * *'), 'UTC', now, 15)!, /minimum interval/)
+  assert.equal(checkRoutineFrequency(cron('*/15 * * * *'), 'UTC', now, 15), null)
+  assert.equal(checkRoutineAction({ action: 'create', prompt: 'x', cron: '* * * * *' }, now, { minIntervalMinutes: 15 }).ok, false)
+  assert.equal(checkRoutineAction({ action: 'create', prompt: 'x', cron: '* * * * *' }, now, { minIntervalMinutes: 0 }).ok, true)
+})
+
+test('the minimum interval defaults by runtime and accepts a non-negative integer override', () => {
+  assert.equal(routineMinIntervalMinutes({ RUNTIME: 'node' }), 15)
+  assert.equal(routineMinIntervalMinutes({ RUNTIME: 'cloudflare' }), 0)
+  assert.equal(routineMinIntervalMinutes({ RUNTIME: 'node', MIN_ROUTINE_INTERVAL_MINUTES: '0' }), 0)
+  assert.equal(routineMinIntervalMinutes({ RUNTIME: 'node', MIN_ROUTINE_INTERVAL_MINUTES: 'nope' }), 15)
 })
 
 test('the other actions take an id, and nothing names a channel', () => {
@@ -183,6 +200,15 @@ test('a routine is saved active with its first run, and a channel sees only its 
   assert.equal(listed[0].id, a.id)
   assert.match(listed[0].nextRun!, /09:00 \(UTC\)/)
   assert.equal((await listRoutines(env, null)).length, 2, 'the web UI sees all')
+})
+
+test('node routine count limits apply per channel and in total', async () => {
+  const { env: db } = fakeD1()
+  const env = { ...db, RUNTIME: 'node', MAX_ROUTINES_PER_CHANNEL: '1', MAX_ROUTINES_TOTAL: '2' }
+  await createRoutine(env, newRoutine('CHANNELA'), NOW)
+  await assert.rejects(createRoutine(env, newRoutine('CHANNELA'), NOW), RoutineLimitError)
+  await createRoutine(env, newRoutine('CHANNELB'), NOW)
+  await assert.rejects(createRoutine(env, newRoutine('CHANNELC'), NOW), /total limit/)
 })
 
 test('another channel cannot pause, resume or delete a routine', async () => {
@@ -390,6 +416,7 @@ test('the door reads the creator from the running turn, and nothing once it is o
   const data = emptyThread('C1', '100.0', 'o')
   const r = acceptRoutineRun(data, { ts: '100.0', user: 'U7', text: 'every monday' }, { now: 1, newTurnId: () => 't1' })
   assert.equal(r.action, 'start')
+  if (r.action === 'start') assert.equal(r.turn.model, 'hydrogen')
   assert.deepEqual(authorView(data, 't1'), { running: true, author: 'U7' })
   assert.deepEqual(authorView(data, 'other'), { running: false })
   finish(data, 't1', { now: 2, newTurnId: () => 'x', answered: true })

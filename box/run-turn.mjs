@@ -1,4 +1,4 @@
-// Runs ONE Claude turn inside the sandbox, then posts the answer to the Worker.
+// Runs ONE Claude or agy turn inside the sandbox, then posts the answer to the Worker.
 //
 // The Worker writes this file into the sandbox on every turn and starts it in the background
 // (src/sandbox.ts). It runs with no Worker waiting on it, so it must ALWAYS report back, even when
@@ -28,11 +28,11 @@
 //   AGENT_INBOX (optional; where follow-ups wait, default a per-turn folder in /tmp)
 //   FILES_MANIFEST, FILE_URL (when the turn's messages carried files; see files.mjs)
 //   AGENT_API_URL, AGENT_TOOLS_TOKEN (Claude's own token for tools.mjs; passed through to Claude)
-//   CLAUDE_MODEL (the model id for --model)
+//   CLAUDE_MODEL (the model id for --model), AGENT_RUNNER (agy or claude)
 //   CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_API_KEY, and GH_TOKEN when GitHub is on.
 
 import { spawn } from 'node:child_process'
-import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, writeSync } from 'node:fs'
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync, writeSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -43,6 +43,7 @@ import { changesSince, memoryNote, pull, push, readLocal, writeMemorySettings } 
 import { createProgress, LIVE_BATCH, liveEntries, onStreamEvent, queueLive, requeueLive, shouldSendStatus, TICK_MS } from './progress.mjs'
 
 const env = process.env
+const AGENT_RUNNER = env.AGENT_RUNNER === 'agy' ? 'agy' : 'claude'
 // TURN_LOCK_FILE and PROGRESS_TICK_MS exist for the runner's tests only.
 const LOCK = env.TURN_LOCK_FILE || '/tmp/agent-turn.lock'
 // One folder per turn, so a follow-up handed to an older turn can never be read by this one.
@@ -53,6 +54,11 @@ const INBOX_HOOK = join(dirname(fileURLToPath(import.meta.url)), 'inbox-hook.mjs
 const MEMORY_DIR = env.MEMORY_DIR || join(homedir(), '.agent', 'memory')
 const MEMORY_BASE = env.MEMORY_BASE_FILE || join(homedir(), '.agent', 'memory-base.json')
 const CLAUDE_SETTINGS = env.CLAUDE_SETTINGS_FILE || join(homedir(), '.claude', 'settings.json')
+const AGENT_STATE_DIR = join(homedir(), '.agent')
+const LAST_RUNNER_FILE = join(AGENT_STATE_DIR, 'last-runner.txt')
+const HANDOFF_SUMMARY_FILE = join(AGENT_STATE_DIR, 'handoff-summary.txt')
+const AGY_SESSION_FILE = join(AGENT_STATE_DIR, 'agy-session.id')
+const AGY_OAUTH_TOKEN = join(homedir(), '.gemini', 'antigravity-cli', 'antigravity-oauth-token')
 
 // The Worker only starts one turn per thread at a time, but a queue retry can start the same one
 // twice. A second runner must not touch the session: two `--resume` runs on one transcript break it.
@@ -103,7 +109,7 @@ let snapshot = null
 let memoryBase = null
 let memorySnapshot = null
 try {
-  result = await runClaude()
+  result = await runAgent()
 } catch (err) {
   result = { ok: false, error: String(err?.message ?? err) }
 } finally {
@@ -122,6 +128,45 @@ try {
 // The answer goes first and never waits on the backup: report() needs all of the thread's
 // lost-turn margin (src/thread.ts LOST_TURN_MARGIN_MS) for its retries.
 await Promise.all([report(result), uploadTranscript(snapshot), pushMemory(memorySnapshot)])
+
+async function runAgent() {
+  const originalPrompt = readFileSync(env.PROMPT_FILE, 'utf8')
+  prependHandoff()
+  const outcome = AGENT_RUNNER === 'agy' ? await runAgy() : await runClaude()
+  if (outcome.ok) saveHandoff(originalPrompt, outcome.text ?? '')
+  return outcome
+}
+
+function prependHandoff() {
+  let previous = null
+  try {
+    previous = readFileSync(LAST_RUNNER_FILE, 'utf8').trim()
+  } catch {
+    return
+  }
+  if (!previous || previous === AGENT_RUNNER || !existsSync(HANDOFF_SUMMARY_FILE)) return
+  const summary = readFileSync(HANDOFF_SUMMARY_FILE, 'utf8')
+  const prompt = readFileSync(env.PROMPT_FILE, 'utf8')
+  writeFileSync(env.PROMPT_FILE, `[Previous thread context from ${previous}]\n${summary}\n\n${prompt}`)
+}
+
+function saveHandoff(prompt, reply) {
+  const replySnippet = utf8Tail(String(reply), 1024)
+  const prefix = 'Last prompt:\n'
+  const separator = '\n\nLast reply:\n'
+  const promptBytes = Math.max(0, 2048 - Buffer.byteLength(prefix + separator + replySnippet, 'utf8'))
+  const summary = `${prefix}${utf8Tail(prompt, promptBytes)}${separator}${replySnippet}`
+  mkdirSync(AGENT_STATE_DIR, { recursive: true })
+  writeFileSync(LAST_RUNNER_FILE, AGENT_RUNNER)
+  writeFileSync(HANDOFF_SUMMARY_FILE, summary)
+}
+
+function utf8Tail(text, maxBytes) {
+  if (maxBytes <= 0) return ''
+  let out = String(text).slice(-maxBytes)
+  while (out && Buffer.byteLength(out, 'utf8') > maxBytes) out = out.slice(1)
+  return out
+}
 
 async function runClaude() {
   // First turn creates the session, every later turn resumes it. The transcript file on disk is
@@ -280,6 +325,7 @@ async function runClaude() {
     child.on('close', (code) => {
       clearTimeout(timer)
       if (ticker) clearInterval(ticker)
+      appendNewClaudeTranscript(env.SESSION_ID)
       if (timedOut) {
         return resolve({ ok: false, error: 'the turn hit its time limit. Ask me to continue.' })
       }
@@ -292,6 +338,195 @@ async function runClaude() {
       resolve({ ok: false, error: detail.slice(0, 1500) })
     })
   })
+}
+
+async function runAgy() {
+  const workDir = join(homedir(), 'work')
+  const largePromptPath = join(workDir, '.turn-prompt.md')
+  let ticker = null
+  try {
+    mkdirSync(workDir, { recursive: true })
+    mkdirSync(AGENT_STATE_DIR, { recursive: true })
+    mkdirSync(INBOX, { recursive: true })
+
+    const progress = createProgress()
+    progress.activity = env.FILES_MANIFEST && env.FILE_URL ? DOWNLOAD_ACTIVITY : progress.activity
+    let version = 1
+    let sentVersion = 0
+    let lastSentAt = 0
+    let ticking = false
+    let stopped = false
+    let child = null
+    const downloads = new AbortController()
+    const written = new Set()
+    let readCount = 0
+    const live = []
+    try {
+      queueLive(live, [{ kind: 'prompt', text: readFileSync(env.PROMPT_FILE, 'utf8').slice(0, 4000) }])
+    } catch {
+      // No prompt file is reported by the agy run itself.
+    }
+    ticker = env.PROGRESS_URL ? setInterval(tick, Number(env.PROGRESS_TICK_MS) || TICK_MS) : null
+
+    async function tick() {
+      if (ticking || stopped) return
+      ticking = true
+      const read = takenTs(INBOX).length
+      if (read > readCount) {
+        readCount = read
+        progress.activity = READ_ACTIVITY
+        version++
+      }
+      const now = Date.now()
+      const at = version
+      const send = shouldSendStatus({ changed: at !== sentVersion, lastSentAt, now })
+      const events = live.splice(0, LIVE_BATCH)
+      try {
+        const res = await fetch(env.PROGRESS_URL, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', authorization: `Bearer ${env.CALLBACK_TOKEN}` },
+          body: JSON.stringify({
+            turnId: env.TURN_ID,
+            ...(send ? { activity: progress.activity, steps: progress.steps } : {}),
+            ...(events.length ? { events } : {}),
+          }),
+          signal: AbortSignal.timeout(15_000),
+        })
+        if (!res.ok) requeueLive(live, events)
+        if (res.ok) {
+          if (send) {
+            sentVersion = at
+            lastSentAt = now
+          }
+          const answer = await res.json().catch(() => ({}))
+          if (answer?.stop) stop()
+          else if (answer?.messages?.length) deliver(INBOX, answer.messages, written)
+        }
+      } catch {
+        requeueLive(live, events)
+      } finally {
+        ticking = false
+      }
+    }
+
+    function stop() {
+      if (stopped) return
+      stopped = true
+      downloads.abort()
+      if (!child) return
+      child.kill('SIGTERM')
+      setTimeout(() => child.kill('SIGKILL'), 10_000).unref()
+    }
+
+    const deadline = Number(env.TURN_DEADLINE) || Date.now() + 45 * 60_000
+    await loadMemory()
+    await fetchFiles(workDir, { deadline: downloadDeadline(deadline, Date.now()), signal: downloads.signal })
+    if (stopped) {
+      if (ticker) clearInterval(ticker)
+      return { ok: false, stopped: true, error: 'stopped' }
+    }
+    if (progress.activity === DOWNLOAD_ACTIVITY) {
+      progress.activity = createProgress().activity
+      version++
+    }
+
+    const originalPromptText = readFileSync(env.PROMPT_FILE, 'utf8')
+    const transcript = combinedTranscriptPath(env.SESSION_ID)
+    appendFileSync(transcript, `${JSON.stringify({ event: 'prompt', text: originalPromptText, timestamp: new Date().toISOString() })}\n`)
+    let promptArg = originalPromptText
+    if (Buffer.byteLength(originalPromptText, 'utf8') > 64 * 1024) {
+      writeFileSync(largePromptPath, originalPromptText)
+      promptArg = `Read and follow the complete instructions in ${largePromptPath}`
+    }
+    let savedConvId = ''
+    try {
+      savedConvId = readFileSync(AGY_SESSION_FILE, 'utf8').trim()
+    } catch {
+      // The first agy turn has no conversation to resume.
+    }
+    const limit = Math.max(60_000, deadline - Date.now())
+    const timeoutSec = Math.max(60, Math.ceil(limit / 1000))
+    const args = [
+      ...(env.CLAUDE_MODEL ? ['--model', env.CLAUDE_MODEL] : []),
+      '--output-format', 'stream-json',
+      '--dangerously-skip-permissions',
+      '--disable-slash-commands',
+      '--print-timeout', `${timeoutSec}s`,
+      ...(savedConvId ? ['--resume', savedConvId] : []),
+      `-p=${promptArg}`,
+    ]
+
+    return await new Promise((resolve) => {
+      const { CALLBACK_TOKEN: _t, CALLBACK_URL: _u, TRANSCRIPT_URL: _x, PROGRESS_URL: _p, FILES_MANIFEST: _m, FILE_URL: _f, MEMORY_URL: _y, ...childEnv } = env
+      child = spawn('agy', args, {
+        cwd: workDir,
+        env: { ...childEnv, AGENT_INBOX: INBOX },
+        stdio: ['ignore', 'pipe', 'pipe'],
+      })
+
+      let final = null
+      let buffer = ''
+      let stderrTail = ''
+      const consume = (line) => {
+        if (!line.trim()) return
+        appendFileSync(transcript, `${line}\n`)
+        try {
+          const event = JSON.parse(line)
+          if (event.event === 'init' || event.event === 'result') {
+            const conversationId = event.conversation_id ?? event.result?.conversation_id
+            if (conversationId) writeFileSync(AGY_SESSION_FILE, String(conversationId))
+          }
+          if (event.event === 'result') final = event
+          if (onStreamEvent(progress, event)) version++
+          queueLive(live, liveEntries(event, progress))
+        } catch {
+          // Raw stdout is retained in the transcript even when it is not JSON.
+        }
+      }
+
+      child.stdout.on('data', (chunk) => {
+        buffer += chunk
+        let i
+        while ((i = buffer.indexOf('\n')) !== -1) {
+          const line = buffer.slice(0, i)
+          buffer = buffer.slice(i + 1)
+          consume(line)
+        }
+      })
+      child.stderr.on('data', (chunk) => {
+        stderrTail = (stderrTail + chunk).slice(-2000)
+      })
+
+      let timedOut = false
+      const timer = setTimeout(() => {
+        timedOut = true
+        child.kill('SIGTERM')
+        setTimeout(() => child.kill('SIGKILL'), 10_000).unref()
+      }, limit)
+
+      child.on('close', (code) => {
+        clearTimeout(timer)
+        if (ticker) clearInterval(ticker)
+        if (buffer.trim()) consume(buffer)
+        if (timedOut) {
+          return resolve({ ok: false, error: 'the turn hit its time limit. Ask me to continue.' })
+        }
+        if (final?.result?.status === 'SUCCESS') {
+          return resolve({ ok: true, text: final.result.response ?? '' })
+        }
+        if (stopped) return resolve({ ok: false, stopped: true, error: 'stopped' })
+        const detail = final?.result?.response || final?.result?.error || stderrTail.trim() || `agy exited with code ${code}`
+        if (savedConvId && /(conversation|session|resume).*(not found|invalid|missing|expired)|unknown conversation/i.test(String(detail))) {
+          rmSync(AGY_SESSION_FILE, { force: true })
+        }
+        resolve({ ok: false, error: String(detail).slice(0, 1500) })
+      })
+    })
+  } finally {
+    if (ticker) clearInterval(ticker)
+    rmSync(largePromptPath, { force: true })
+    rmSync(AGY_OAUTH_TOKEN, { force: true })
+  }
 }
 
 /**
@@ -330,6 +565,9 @@ async function loadMemory() {
   }
   const note = memoryNote(pulled)
   if (note) appendFileSync(env.PROMPT_FILE, `\n${note}\n`)
+  if (AGENT_RUNNER === 'agy' && pulled.ok) {
+    appendFileSync(env.PROMPT_FILE, '\nYour channel memory notes are at ~/.agent/memory/ (MEMORY.md). Read and update them directly.\n')
+  }
 }
 
 /** What Claude changed in its notes, read under the lock. Null when there is nothing to push. */
@@ -370,10 +608,34 @@ function transcriptPath(id) {
   return null
 }
 
+function combinedTranscriptPath(id) {
+  return join(AGENT_STATE_DIR, `agy-transcript-${id}.jsonl`)
+}
+
+function appendNewClaudeTranscript(id) {
+  const claudeFile = transcriptPath(id)
+  if (!claudeFile) return
+  const offsetFile = join(AGENT_STATE_DIR, `claude-offset-${id}.txt`)
+  let offset = 0
+  try {
+    offset = Number(readFileSync(offsetFile, 'utf8').trim()) || 0
+  } catch {
+    offset = 0
+  }
+  const bytes = readFileSync(claudeFile)
+  if (bytes.byteLength <= offset) return
+  mkdirSync(AGENT_STATE_DIR, { recursive: true })
+  appendFileSync(combinedTranscriptPath(id), bytes.subarray(offset))
+  writeFileSync(offsetFile, String(bytes.byteLength))
+}
+
 /** The whole transcript, gzipped, or null when there is none (or no door to send it to). */
 function snapshotTranscript() {
   try {
-    const path = env.TRANSCRIPT_URL && transcriptPath(env.SESSION_ID)
+    if (!env.TRANSCRIPT_URL) return null
+    const combined = combinedTranscriptPath(env.SESSION_ID)
+    if (existsSync(combined)) return gzipSync(readFileSync(combined))
+    const path = transcriptPath(env.SESSION_ID)
     return path ? gzipSync(readFileSync(path)) : null
   } catch (err) {
     console.error('transcript backup failed:', err?.message ?? err)

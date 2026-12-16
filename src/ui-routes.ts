@@ -1,24 +1,21 @@
-import APP_JS from '../ui/app.js'
-import SHELL from '../ui/page.html'
-import STYLE from '../ui/style.css'
-import TRANSCRIPT_JS from '../ui/transcript.js'
-import { accessIdentity } from './access.ts'
+import { accessIdentity, redeemUiLoginToken, UI_SESSION_COOKIE } from './access.ts'
+import { getUiAssets } from './assets.ts'
 import { deleteChannelSecret, listChannels, putChannelSecret, setChannelModel, setWatched } from './channel-store.ts'
 import { isChannelId } from './channels.ts'
 import { recentThreads, threadTranscripts } from './db.ts'
 import type { Env } from './env.ts'
 import { homeView, visibleChannels } from './home.ts'
-import { DEFAULT_MODEL, MODELS } from './models.ts'
-import { createRoutine, deleteRoutine, listRoutines, listRuns, setRoutineStatus, updateRoutine } from './routine-store.ts'
-import { isRoutineId } from './routines.ts'
+import { DEFAULT_MODEL, DEFAULT_ROUTINE_MODEL, MODEL_SPECS, MODELS } from './models.ts'
+import { createRoutine, deleteRoutine, listRoutines, listRuns, RoutineLimitError, setRoutineStatus, updateRoutine } from './routine-store.ts'
+import { isRoutineId, routineMinIntervalMinutes } from './routines.ts'
 import { isPublicChannel } from './search.ts'
 import { channelInfo, slackApi } from './slack.ts'
 import { threadStub } from './thread-stub.ts'
-import { checkUiChannel, checkUiRoutine, checkWrite, isThreadTs, isTranscriptKeyFor, pageFor, renderPage, uiHeaders, uiOrigin, workerOrigin } from './ui.ts'
+import { checkUiChannel, checkUiRoutine, checkWrite, isThreadTs, isTranscriptKeyFor, pageFor, renderPage, routineCallbackOrigin, uiHeaders, uiOrigin } from './ui.ts'
 
 /**
- * The web UI: GET pages and their API under /ui, all behind Cloudflare Access (src/access.ts). The
- * rules are in src/ui.ts. The pages are plain HTML and JS in ui/, imported as text.
+ * The web UI: GET pages and their API under /ui, behind the selected auth mode (src/access.ts).
+ * The rules are in src/ui.ts. The pages are plain HTML and JS in ui/, imported as text.
  *
  *   /ui/                 recent threads           GET  /ui/api/threads
  *   /ui/follow?channel=&thread=   a thread's transcript: its R2 backups and the live turn
@@ -42,17 +39,31 @@ export async function uiRoute(request: Request, env: Env): Promise<Response> {
     if ((request.method === 'GET' || request.method === 'HEAD') && !isApi) return Response.redirect(new URL(url.pathname + url.search, home).toString(), 302)
     return json({ ok: false, error: `The web UI is at ${home}.` }, 404)
   }
+  if (env.UI_AUTH_MODE === 'tailscale' && request.method === 'GET' && url.pathname === '/ui/auth') {
+    const redeemed = await redeemUiLoginToken(env, url.searchParams.get('t'), home)
+    if (!redeemed.ok) return new Response(`${redeemed.error}\n`, { status: 403, headers: uiHeaders('text/plain; charset=utf-8') })
+    return new Response(null, {
+      status: 302,
+      headers: {
+        location: '/ui/',
+        'set-cookie': `${UI_SESSION_COOKIE}=${redeemed.cookieValue}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=86400`,
+        ...uiHeaders('text/plain; charset=utf-8'),
+      },
+    })
+  }
   const who = await accessIdentity(request, env)
   if (!who.ok) {
     console.warn(`ui refused ${url.pathname}: ${who.error}`)
     return isApi ? json({ ok: false, error: who.error }, who.status) : new Response(`${who.error}\n`, { status: who.status, headers: uiHeaders('text/plain; charset=utf-8') })
   }
   const email = who.identity.email
+  const { APP_JS, SHELL, STYLE, TRANSCRIPT_JS } = getUiAssets()
 
   if (isApi) {
     try {
       return await api(request, env, url, email)
     } catch (err) {
+      if (err instanceof RoutineLimitError) return json({ ok: false, error: err.message }, 400)
       console.error(`ui ${url.pathname} failed:`, err)
       return json({ ok: false, error: (err as Error).message }, 500)
     }
@@ -74,7 +85,7 @@ async function api(request: Request, env: Env, url: URL, email: string): Promise
   if (request.method === 'GET') {
     switch (path) {
       case '/me':
-        return json({ ok: true, email, models: MODELS, defaultModel: DEFAULT_MODEL })
+        return json({ ok: true, email, models: MODELS, modelSpecs: MODEL_SPECS, defaultModel: DEFAULT_MODEL, defaultRoutineModel: DEFAULT_ROUTINE_MODEL })
       case '/threads':
         return json({ ok: true, threads: await recentThreads(env, 100) })
       case '/follow': {
@@ -117,13 +128,13 @@ async function api(request: Request, env: Env, url: URL, email: string): Promise
   const body = await request.json().catch(() => null)
 
   if (path === '/routines') {
-    const checked = checkUiRoutine(body)
+    const checked = checkUiRoutine(body, Date.now(), { minIntervalMinutes: routineMinIntervalMinutes(env) })
     if (!checked.ok) return json({ ok: false, error: checked.error }, 400)
     const a = checked.value
     if (a.action === 'create') {
-      // Rule 6: the sandbox reports to the workers.dev address, never to this Access-guarded host.
-      const origin = workerOrigin(env)
-      if (!origin) return json({ ok: false, error: 'WORKER_URL is not set, so a routine made here could not report back. Run `npm run setup` again (README, "Web UI").' }, 503)
+      // Rule 6: the sandbox reports to the callback address, never to this sign-in-guarded host.
+      const origin = routineCallbackOrigin(env)
+      if (!origin) return json({ ok: false, error: 'SANDBOX_CALLBACK_ORIGIN or WORKER_URL must be set to a valid callback origin, so a routine made here could report back.' }, 503)
       const routine = await createRoutine(env, {
         channel: a.channel,
         prompt: a.prompt,

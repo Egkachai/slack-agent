@@ -25,7 +25,7 @@ test('refuses a missing, empty or oversized body before reading it', () => {
 })
 
 test('the transcript door builds its key from the verified claims, never from the request', () => {
-  const index = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'src', 'index.ts'), 'utf8')
+  const index = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'src', 'app.ts'), 'utf8')
   const door = index.slice(index.indexOf('async function sandboxTranscript'), index.indexOf('function stripMention'))
   assert.match(door, /verifyCallbackToken\(env\.CALLBACK_SECRET, token, turnId\)/)
   assert.match(door, /const key = transcriptKey\(claims\)/)
@@ -59,10 +59,10 @@ test('the index lists threads newest first, and one thread\'s backups newest fir
 })
 
 test('the progress door keeps live entries only for the turn running in the token\'s thread', () => {
-  const index = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'src', 'index.ts'), 'utf8')
+  const index = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'src', 'app.ts'), 'utf8')
   const door = index.slice(index.indexOf('async function sandboxProgress'), index.indexOf('async function slackInteractive'))
   assert.ok(door.indexOf('if (!view.running)') < door.indexOf('appendLive('))
   assert.match(door, /thread\.appendLive\(turnId, entries\)/)
-  const state = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'src', 'thread-state.ts'), 'utf8')
-  assert.match(state, /data\.running\.turnId !== turnId/)
+  const controller = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'src', 'thread-controller.ts'), 'utf8')
+  assert.match(controller, /data\.running\.turnId !== turnId/)
 })

@@ -253,6 +253,13 @@ async function showRuns(id, into) {
   )
 }
 
+function modelOptions() {
+  return Object.keys(me.models).map((m) => {
+    const spec = me.modelSpecs?.[m]
+    return el('option', { value: m }, spec ? `${m} (${spec.runner} · ${spec.tier})` : m)
+  })
+}
+
 /** The add form (r null) or the edit form for routine r. */
 function routineForm(r) {
   const channel = el('input', { placeholder: 'Channel id, C…', value: '' })
@@ -260,7 +267,7 @@ function routineForm(r) {
   prompt.value = r?.prompt ?? ''
   const cron = el('input', { placeholder: '0 9 * * 1', value: r?.cron ?? '' })
   const tz = el('input', { value: r?.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone })
-  const model = el('select', {}, el('option', { value: '' }, 'channel default'), Object.keys(me.models).map((m) => el('option', { value: m }, m)))
+  const model = el('select', {}, el('option', { value: '' }, `channel default (${me.defaultRoutineModel ?? me.defaultModel})`), modelOptions())
   model.value = r?.model ?? ''
   const box = el('div', { class: 'card' })
   const save = () =>
@@ -301,7 +308,7 @@ function channelCard(c) {
   const reload = () => channels().catch(fail)
   const watched = el('input', { type: 'checkbox', checked: c.watched, disabled: c.channel.startsWith('D') })
   watched.addEventListener('change', () => act(card, () => api('/channels', { action: 'watch', channel: c.channel, watched: watched.checked })))
-  const model = el('select', {}, el('option', { value: '' }, `default (${me.defaultModel})`), Object.keys(me.models).map((m) => el('option', { value: m }, m)))
+  const model = el('select', {}, el('option', { value: '' }, `default (${me.defaultModel})`), modelOptions())
   model.value = c.model ?? ''
   model.addEventListener('change', () => act(card, () => api('/channels', { action: 'model', channel: c.channel, model: model.value || null })))
   const name = el('input', { placeholder: 'NAME' })

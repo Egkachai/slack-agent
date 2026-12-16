@@ -1,7 +1,7 @@
 import { readClaims, signClaims } from './callback-token.ts'
 
 /**
- * The rules for files, both ways. The I/O is in src/index.ts (the doors) and box/files.mjs and
+ * The rules for files, both ways. The I/O is in src/app.ts (the doors) and box/files.mjs and
  * box/tools.mjs (the sandbox side).
  *
  * IN: files people drop in the thread reach Claude as files on disk. The Worker never holds the

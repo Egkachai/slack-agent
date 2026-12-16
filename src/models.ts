@@ -1,31 +1,58 @@
 /**
- * The Claude models a thread can pick with `!model <alias>`. This is the ONE place the aliases and
- * the model ids live; change a model here and every thread picks it up on its next turn.
+ * The models a thread can pick with `!model <alias>`. This is the ONE place the aliases, model ids,
+ * runners and tiers live; change a model here and every thread picks it up on its next turn.
  */
-export const MODELS = {
-  opus: 'claude-opus-5-5',
-  sonnet: 'claude-sonnet-5-5',
-  haiku: 'claude-haiku-5-5',
-} as const
+export type ModelRunner = 'agy' | 'claude'
+export type ModelTier = 'tier1' | 'daily' | 'worker'
+export type ModelSpec = { id: string; runner: ModelRunner; tier: ModelTier }
 
-export type ModelAlias = keyof typeof MODELS
+export const MODEL_SPECS = {
+  neon: { id: 'gemini-4-neon-medium', runner: 'agy', tier: 'daily' },
+  hydrogen: { id: 'gemini-4-hydrogen-medium', runner: 'agy', tier: 'worker' },
+  carbon: { id: 'gemini-4-carbon-high', runner: 'agy', tier: 'tier1' },
+  opus: { id: 'claude-opus-5-5', runner: 'claude', tier: 'tier1' },
+  sonnet: { id: 'claude-sonnet-5-5', runner: 'claude', tier: 'daily' },
+  haiku: { id: 'claude-haiku-5-5', runner: 'claude', tier: 'worker' },
+  'agy-opus': { id: 'claude-opus-5-5-high', runner: 'agy', tier: 'tier1' },
+  'agy-sonnet': { id: 'claude-sonnet-5-5-medium', runner: 'agy', tier: 'daily' },
+} as const satisfies Record<string, ModelSpec>
 
-export const DEFAULT_MODEL: ModelAlias = 'opus'
+export type ModelAlias = keyof typeof MODEL_SPECS
+
+export const MODELS = Object.fromEntries(Object.entries(MODEL_SPECS).map(([alias, spec]) => [alias, spec.id])) as Record<ModelAlias, string>
+
+export const DEFAULT_MODEL: ModelAlias = 'neon'
+export const DEFAULT_ROUTINE_MODEL: ModelAlias = 'hydrogen'
 
 export function isModelAlias(value: unknown): value is ModelAlias {
-  return typeof value === 'string' && Object.hasOwn(MODELS, value)
+  return typeof value === 'string' && Object.hasOwn(MODEL_SPECS, value)
 }
 
-/** The model id to pass to `claude --model`. Anything unknown falls back to the default. */
+/** The model id to pass to the selected runner. Anything unknown falls back to the default. */
 export function modelId(alias: string | null | undefined): string {
-  return MODELS[isModelAlias(alias) ? alias : DEFAULT_MODEL]
+  return modelSpec(alias).id
 }
 
-/** The thread's own pick wins, then the channel's default, then opus. */
+export function modelSpec(alias: string | null | undefined): ModelSpec {
+  return MODEL_SPECS[isModelAlias(alias) ? alias : DEFAULT_MODEL]
+}
+
+export function modelRunner(alias: string | null | undefined): ModelRunner {
+  return modelSpec(alias).runner
+}
+
+/** The thread's own pick wins, then the channel's default, then neon. */
 export function resolveModel(threadModel?: string | null, channelDefault?: string | null): ModelAlias {
   if (isModelAlias(threadModel)) return threadModel
   if (isModelAlias(channelDefault)) return channelDefault
   return DEFAULT_MODEL
+}
+
+/** A routine's own pick wins, then the channel's default, then hydrogen. */
+export function resolveRoutineModel(routineModel?: string | null, channelDefault?: string | null): ModelAlias {
+  if (isModelAlias(routineModel)) return routineModel
+  if (isModelAlias(channelDefault)) return channelDefault
+  return DEFAULT_ROUTINE_MODEL
 }
 
 export type ModelCommand = { kind: 'show' } | { kind: 'set'; alias: ModelAlias } | { kind: 'unknown'; given: string }
@@ -44,9 +71,9 @@ export function parseModelCommand(text: string): ModelCommand | null {
 }
 
 export function describeModel(alias: ModelAlias) {
-  return `\`${alias}\` (${MODELS[alias]})`
+  return `\`${alias}\` (${MODEL_SPECS[alias].id}, ${MODEL_SPECS[alias].runner})`
 }
 
 export function modelChoices() {
-  return Object.keys(MODELS).map((a) => `\`${a}\``).join(', ')
+  return Object.keys(MODEL_SPECS).map((a) => `\`${a}\``).join(', ')
 }

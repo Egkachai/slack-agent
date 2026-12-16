@@ -55,7 +55,7 @@ test('a secret name is an env var name the sandbox does not use itself', () => {
   for (const bad of ['', 'lower', '1ABC', 'A-B', 'A B', 'X'.repeat(65), 42, null]) {
     assert.equal(checkSecretName(bad).ok, false, String(bad))
   }
-  for (const reserved of ['PATH', 'HOME', 'GH_TOKEN', 'ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN', 'CALLBACK_TOKEN', 'AGENT_TOOLS_TOKEN', 'TURN_ID', 'SLACK_CHANNEL', 'NODE_OPTIONS', 'LD_PRELOAD', 'GIT_SSH_COMMAND', 'BASH_ENV']) {
+  for (const reserved of ['PATH', 'HOME', 'GH_TOKEN', 'ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN', 'CALLBACK_TOKEN', 'AGY_API_KEY', 'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'ANTIGRAVITY_API_KEY', 'AGENT_TOOLS_TOKEN', 'TURN_ID', 'SLACK_CHANNEL', 'NODE_OPTIONS', 'LD_PRELOAD', 'GIT_SSH_COMMAND', 'BASH_ENV']) {
     assert.equal(checkSecretName(reserved).ok, false, reserved)
   }
 })

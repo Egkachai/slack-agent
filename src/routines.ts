@@ -9,8 +9,9 @@
  *    channel's routines. A private channel's routines never show up anywhere else.
  * 2. EACH RUN IS A NEW THREAD. The bot posts a root message in the channel and starts a turn in it,
  *    with a fresh sandbox. A run never resumes an earlier run's session.
- * 3. NO LIMITS. Any number of routines, as often as every minute. Each run is a Claude turn and a
- *    sandbox, so a busy schedule costs money; the README says so.
+ * 3. LIMITS. Cloudflare has none by default. Node defaults to at least 15 minutes between runs,
+ *    10 routines per channel and 30 overall; environment variables can change those limits. Each
+ *    run is a Claude turn and a sandbox, so a busy schedule costs money.
  * 4. THE SCHEDULE IS CRON, IN A TIME ZONE. Five fields (minute hour day-of-month month
  *    day-of-week), read in an IANA time zone, so "every Monday 9am" stays 9am across daylight
  *    saving. As in cron, when both day fields are set, a day matching EITHER one fires.
@@ -20,9 +21,19 @@
  *    back, not once per missed time.
  */
 
-import { isModelAlias, type ModelAlias } from './models.ts'
+import { isModelAlias, modelChoices, type ModelAlias } from './models.ts'
 
 export const MAX_PROMPT_CHARS = 4000
+export const DEFAULT_MIN_ROUTINE_INTERVAL_MINUTES = 15
+export const ROUTINE_WINDOW_STEPS = 24
+
+export function routineMinIntervalMinutes(env: { RUNTIME?: string; MIN_ROUTINE_INTERVAL_MINUTES?: string }): number {
+  const fallback = env.RUNTIME === 'node' ? DEFAULT_MIN_ROUTINE_INTERVAL_MINUTES : 0
+  const raw = env.MIN_ROUTINE_INTERVAL_MINUTES?.trim()
+  if (!raw || !/^\d+$/.test(raw)) return fallback
+  const value = Number(raw)
+  return Number.isSafeInteger(value) ? value : fallback
+}
 
 // ---------------------------------------------------------------------------------------------
 // Cron.
@@ -205,6 +216,21 @@ export function nextRunAt(cron: Cron, timeZone: string, after: number): number |
   return null
 }
 
+export function checkRoutineFrequency(cron: Cron, timezone: string, now: number, minIntervalMinutes: number, steps = ROUTINE_WINDOW_STEPS): string | null {
+  let previous: number | null = null
+  let after = now
+  for (let i = 0; i < steps; i++) {
+    const run = nextRunAt(cron, timezone, after)
+    if (run === null) return null
+    if (previous !== null && run - previous < minIntervalMinutes * 60_000) {
+      return `The minimum interval between routine runs is ${minIntervalMinutes} minutes.`
+    }
+    previous = run
+    after = run
+  }
+  return null
+}
+
 /** Shifts a fall-back can take: an hour almost everywhere, half an hour on Lord Howe, two in old rules. */
 const FALL_BACK_SHIFTS = [30 * MINUTE, 60 * MINUTE, 120 * MINUTE]
 
@@ -252,7 +278,7 @@ export function newRoutineId(): string {
  * Checks what the sandbox sent. Reads only the action and its own fields; a channel, a thread or a
  * creator in the body is ignored (rule 1). The cron must parse AND fire at least once.
  */
-export function checkRoutineAction(body: unknown, now = Date.now()): Checked<RoutineAction> {
+export function checkRoutineAction(body: unknown, now = Date.now(), opts?: { minIntervalMinutes?: number }): Checked<RoutineAction> {
   const b = (body ?? {}) as Record<string, unknown>
   const action = b.action
   if (action === 'list') return { ok: true, value: { action } }
@@ -274,9 +300,14 @@ export function checkRoutineAction(body: unknown, now = Date.now()): Checked<Rou
     timezone = tz.value
   }
   if (nextRunAt(cron.value, timezone ?? 'UTC', now) === null) return { ok: false, error: `"${String(b.cron).trim()}" never fires (no such date).` }
+  const minIntervalMinutes = opts?.minIntervalMinutes
+  if (minIntervalMinutes && minIntervalMinutes > 0) {
+    const error = checkRoutineFrequency(cron.value, timezone ?? 'UTC', now, minIntervalMinutes)
+    if (error) return { ok: false, error }
+  }
   let model: ModelAlias | undefined
   if (b.model !== undefined && b.model !== null && b.model !== '') {
-    if (!isModelAlias(b.model)) return { ok: false, error: `Unknown model "${String(b.model)}". Use opus, sonnet or haiku, or leave it out for the channel's default.` }
+    if (!isModelAlias(b.model)) return { ok: false, error: `Unknown model "${String(b.model)}". Use ${modelChoices()}, or leave it out for the channel's default.` }
     model = b.model
   }
   const value: RoutineAction = { action, prompt, cron: String(b.cron).trim().split(/\s+/).join(' ') }

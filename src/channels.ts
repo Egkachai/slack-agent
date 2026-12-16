@@ -7,7 +7,7 @@
  * 1. WATCHED. In a watched channel the bot answers every new root message, no @mention needed.
  *    Replies in a thread it already answers reach it anyway (src/thread.ts rule 3). DMs need no
  *    watching: every DM is for the bot.
- * 2. A DEFAULT MODEL. A thread's own `!model` pick wins, then the channel's default, then opus
+ * 2. A DEFAULT MODEL. A thread's own `!model` pick wins, then the channel's default, then neon
  *    (src/models.ts resolveModel).
  * 3. SECRETS. Named values, such as an API key for a service the channel's work needs. They reach
  *    Claude as environment variables in that channel's sandboxes ONLY, and no other channel's.
@@ -85,7 +85,7 @@ const RESERVED_NAMES = new Set([
   'PROGRESS_URL', 'TRANSCRIPT_URL', 'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'ALL_PROXY', 'BASH_ENV', 'ENV',
   'PYTHONPATH', 'PYTHONSTARTUP', 'PERL5OPT', 'RUBYOPT',
 ])
-const RESERVED_PREFIXES = ['CLAUDE_', 'ANTHROPIC_', 'AGENT_', 'CALLBACK_', 'TURN_', 'SLACK_', 'NODE_', 'NPM_CONFIG_', 'LD_', 'DYLD_', 'GIT_']
+const RESERVED_PREFIXES = ['CLAUDE_', 'ANTHROPIC_', 'AGY_', 'GEMINI_', 'GOOGLE_', 'ANTIGRAVITY_', 'AGENT_', 'CALLBACK_', 'TURN_', 'SLACK_', 'NODE_', 'NPM_CONFIG_', 'LD_', 'DYLD_', 'GIT_']
 
 export type Checked<T> = { ok: true; value: T } | { ok: false; error: string }
 

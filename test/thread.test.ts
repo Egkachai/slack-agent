@@ -221,7 +221,7 @@ test('a new turn runs on the default model, and `!model` changes it from the nex
   const newTurnId = ids()
   const first = accept(data, msg('100.0'), { mention: true, now: 1, newTurnId })
   if (first.action !== 'start') throw new Error('expected a start')
-  assert.equal(first.turn.model, 'opus')
+  assert.equal(first.turn.model, 'neon')
 
   const set = applyModelCommand(data, msg('100.5', '!model haiku'), { kind: 'set', alias: 'haiku' }, { mention: false, now: 2 })
   assert.equal(set.action, 'reply')
@@ -279,7 +279,7 @@ test('`!model` at the top of a thread makes it ours, and the first real turn sti
 test('`!model` with no name or an unknown name changes nothing', () => {
   const data = fresh()
   const show = applyModelCommand(data, msg('100.0', '!model'), { kind: 'show' }, { mention: true, now: 1 })
-  assert.equal(show.action === 'reply' && /opus/.test(show.text), true)
+  assert.equal(show.action === 'reply' && /neon/.test(show.text), true)
   const unknown = applyModelCommand(data, msg('100.1', '!model gpt'), { kind: 'unknown', given: 'gpt' }, { mention: true, now: 1 })
   assert.equal(unknown.action === 'reply' && /sonnet/.test(unknown.text), true)
   assert.equal(data.model, undefined)
@@ -464,7 +464,7 @@ test("a turn runs on the channel's default unless the thread picked its own mode
   assert.equal(second.turn.model, 'haiku', 'the thread pick wins')
 })
 
-test('a cleared channel default goes back to opus; an unread one keeps what the thread had', () => {
+test('a cleared channel default goes back to neon; an unread one keeps what the thread had', () => {
   const data = fresh()
   const newTurnId = ids()
   const first = accept(data, msg('100.0'), { mention: true, channelModel: 'sonnet', now: 1, newTurnId })
@@ -479,7 +479,7 @@ test('a cleared channel default goes back to opus; an unread one keeps what the 
 
   const third = accept(data, msg('102.0'), { mention: false, channelModel: null, now: 5, newTurnId })
   assert.ok(third.action === 'start')
-  assert.equal(third.turn.model, 'opus')
+  assert.equal(third.turn.model, 'neon')
 })
 
 test("`!model` with no name says when the thread is on the channel's default", () => {

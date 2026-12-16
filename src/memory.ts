@@ -1,11 +1,11 @@
 /**
  * The rules for the bot's long-term memory. The I/O is in src/memory-store.ts (GitHub) and
- * box/memory.mjs (the sandbox side); the doors are GET and POST /sandbox/memory in src/index.ts.
+ * box/memory.mjs (the sandbox side); the doors are GET and POST /sandbox/memory in src/app.ts.
  *
  * The memory is Claude Code's OWN auto memory. The runner points `autoMemoryDirectory` at a folder
  * in the sandbox, and Claude reads its MEMORY.md index at the start of every session and writes
  * notes there as it learns. We add no memory skill and no recall tool, only the plumbing that makes
- * the folder outlive the sandbox: it is stored in a git repo (MEMORY_REPO), ONE FOLDER PER CHANNEL.
+ * the folder outlive the sandbox: a GitHub or local bare git repo, ONE FOLDER PER CHANNEL.
  *
  * Why git: memory is a prompt-injection channel that lasts. Claude reads text anyone can write, and
  * whatever it learns from that is replayed into every later thread in the channel. In git a bad

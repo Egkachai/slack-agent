@@ -29,6 +29,14 @@ const RULES = [
   ['private account', j('ray', '-?amjad')],
   ['private secret store', j('infis', 'ical')],
   ['private Impello host', j('build-1|impello', '-infra')],
+  ['private tailnet domain', j('tail', 'b5889c')],
+  ['private tailnet host', j('egka', 'chai')],
+  ['private tailnet host', j('moda', 'sugar')],
+  ['private tailnet host', j('bua', 'luang')],
+  ['private host Tailscale IP', j('100\\.112\\.', '114\\.77')],
+  ['private Mac Tailscale IP', j('100\\.121\\.', '70\\.36')],
+  ['Google OAuth token', j('ya29\\.', '[0-9A-Za-z_-]{20,}')],
+  ['Google API key', j('AIza', '[0-9A-Za-z_-]{30,}')],
   // Real Slack ids (channels, users, teams). Example ids in docs use X's, which this skips.
   ['Slack id', /\b[CUTGDW]0[A-Z0-9]{8,10}\b/],
 ]

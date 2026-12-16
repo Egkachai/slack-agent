@@ -1,6 +1,6 @@
 /**
  * The rules for one Slack thread, as plain functions over plain data so they can be tested
- * without Cloudflare. src/thread-state.ts stores the data and calls these.
+ * without Cloudflare. src/thread-controller.ts stores the data and calls these.
  *
  * These rules hold here:
  *
@@ -31,14 +31,14 @@
  *    the newest one its messages or follow-ups carried; the search door reads it, nothing else.
  * 9. THE CHANNEL'S DEFAULT MODEL IS READ AS MESSAGES ARRIVE. The thread keeps the default the
  *    newest message came with, and a turn's model is fixed from it when the turn starts (rule 5):
- *    the thread's own `!model` pick, then that default, then opus. A message whose channel settings
+ *    the thread's own `!model` pick, then that default, then neon. A message whose channel settings
  *    could not be read leaves the remembered default alone.
  * 10. A THREAD IS TOLD SOMETHING ONCE. A note keyed in `notes` (say, "code channels are off here",
  *    src/code-channels.ts rule 6) is posted the first time only, however many turns ask for it.
  */
 
 import type { SlackFileRef } from './files.ts'
-import { describeModel, modelChoices, resolveModel, type ModelAlias, type ModelCommand } from './models.ts'
+import { describeModel, modelChoices, resolveModel, resolveRoutineModel, type ModelAlias, type ModelCommand } from './models.ts'
 
 export interface SlackMessage {
   ts: string
@@ -82,7 +82,7 @@ export interface ThreadData {
   pausing: boolean
   /** The thread's `!model` pick. Unset means the channel's default (rule 9). */
   model?: ModelAlias
-  /** The channel's default model, as of the newest message (rule 9). Unset means opus. */
+  /** The channel's default model, as of the newest message (rule 9). Unset means neon. */
   channelModel?: ModelAlias
   /**
    * Set when a `!model` message made the thread ours before any turn ran, so the first real turn
@@ -370,7 +370,7 @@ export function acceptRoutineRun(
   msg: SlackMessage,
   opts: Clock & { model?: ModelAlias | null; channelModel?: ChannelModel },
 ): AcceptResult {
-  if (opts.model && !data.known) data.model = opts.model
+  if (!data.known) data.model = resolveRoutineModel(opts.model, opts.channelModel)
   return accept(data, msg, { ...opts, mention: true })
 }
 

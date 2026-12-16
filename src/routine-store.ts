@@ -8,6 +8,17 @@ import { newRoutineId, nextRunAt, parseCron, routineView, type RoutineRow } from
  * own channel's routines. A `channel` of null is for the web UI, which sees them all.
  */
 type DbEnv = Pick<Env, 'DB'>
+type CreateRoutineEnv = DbEnv & { RUNTIME?: string; MAX_ROUTINES_PER_CHANNEL?: string; MAX_ROUTINES_TOTAL?: string }
+
+export const DEFAULT_MAX_ROUTINES_PER_CHANNEL = 10
+export const DEFAULT_MAX_ROUTINES_TOTAL = 30
+
+export class RoutineLimitError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'RoutineLimitError'
+  }
+}
 
 const COLUMNS =
   'id, channel, prompt, cron, timezone, model, status, origin, created_by, created_thread_ts, created_at, updated_at, next_run_at, last_run_at'
@@ -23,10 +34,25 @@ export interface NewRoutine {
   createdThreadTs: string | null
 }
 
+function routineLimit(raw: string | undefined, fallback: number): number {
+  const value = raw?.trim()
+  if (!value || !/^\d+$/.test(value)) return fallback
+  const parsed = Number(value)
+  return Number.isSafeInteger(parsed) ? parsed : fallback
+}
+
 /** Saves a routine, active, with its first run time. The cron was checked by checkRoutineAction. */
-export async function createRoutine(env: DbEnv, r: NewRoutine, now = Date.now()): Promise<RoutineRow> {
+export async function createRoutine(env: CreateRoutineEnv, r: NewRoutine, now = Date.now()): Promise<RoutineRow> {
   const cron = parseCron(r.cron)
   if (!cron.ok) throw new Error(cron.error)
+  if (env.RUNTIME === 'node' || env.MAX_ROUTINES_PER_CHANNEL !== undefined || env.MAX_ROUTINES_TOTAL !== undefined) {
+    const maxPerChannel = routineLimit(env.MAX_ROUTINES_PER_CHANNEL, DEFAULT_MAX_ROUTINES_PER_CHANNEL)
+    const maxTotal = routineLimit(env.MAX_ROUTINES_TOTAL, DEFAULT_MAX_ROUTINES_TOTAL)
+    const channelCount = await dbFirst<{ count: number }>(env, 'SELECT COUNT(*) AS count FROM routines WHERE channel = ?', r.channel)
+    if ((channelCount?.count ?? 0) >= maxPerChannel) throw new RoutineLimitError(`This channel has reached its limit of ${maxPerChannel} routines.`)
+    const totalCount = await dbFirst<{ count: number }>(env, 'SELECT COUNT(*) AS count FROM routines')
+    if ((totalCount?.count ?? 0) >= maxTotal) throw new RoutineLimitError(`The total limit of ${maxTotal} routines has been reached.`)
+  }
   const id = newRoutineId()
   await dbRun(
     env,

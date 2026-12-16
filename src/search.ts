@@ -1,5 +1,5 @@
 /**
- * The rules for workspace search. The I/O is in src/index.ts (POST /sandbox/search) and
+ * The rules for workspace search. The I/O is in src/app.ts (POST /sandbox/search) and
  * box/tools.mjs (`search`, the sandbox side).
  *
  * PUBLIC CHANNELS ONLY. Claude runs on text anyone can write, so whatever it can search, anyone who

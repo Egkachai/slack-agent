@@ -8,10 +8,26 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { homeView, visibleChannels, HOME_THREADS } from '../src/home.ts'
 import { followUrl } from '../src/status.ts'
 import { transcriptKey } from '../src/transcripts.ts'
-import { checkUiChannel, checkUiRoutine, checkWrite, isThreadTs, isTranscriptKeyFor, pageFor, renderPage, uiHeaders, normaliseUiHost, uiOrigin, workerOrigin } from '../src/ui.ts'
+import {
+  canonicalUiOrigin,
+  checkUiChannel,
+  checkUiRoutine,
+  checkWrite,
+  isThreadTs,
+  isTranscriptKeyFor,
+  normaliseUiHost,
+  pageFor,
+  renderPage,
+  routineCallbackOrigin,
+  sandboxOrigin,
+  uiHeaders,
+  uiOrigin,
+  validateSandboxCallbackOrigin,
+  workerOrigin,
+} from '../src/ui.ts'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
-const { transcriptEntries } = await import(pathToFileURL(join(root, 'ui', 'transcript.js')).href)
+const { LABELS, transcriptEntries } = await import(pathToFileURL(join(root, 'ui', 'transcript.js')).href)
 const TS = '1761800000.123456'
 
 test('rule 2: a change is a same-origin JSON POST, nothing else', () => {
@@ -91,8 +107,8 @@ test('every /ui path goes through the Access check before anything else', () => 
   const body = routes.slice(routes.indexOf('export async function uiRoute'))
   assert.ok(body.indexOf('accessIdentity(') < body.indexOf('api(request'))
   assert.ok(body.indexOf('accessIdentity(') < body.indexOf('APP_JS'))
-  const index = readFileSync(join(root, 'src', 'index.ts'), 'utf8')
-  assert.match(index, /url\.pathname === '\/ui' \|\| url\.pathname\.startsWith\('\/ui\/'\)\) return uiRoute/)
+  const app = readFileSync(join(root, 'src', 'app.ts'), 'utf8')
+  assert.match(app, /url\.pathname === '\/ui' \|\| url\.pathname\.startsWith\('\/ui\/'\)\) return uiRoute/)
 })
 
 test('a backup reads into prompts, text, thinking, tool calls and results; the rest is skipped', () => {
@@ -112,6 +128,20 @@ test('a backup reads into prompts, text, thinking, tool calls and results; the r
     { kind: 'result', text: 'ok' },
     { kind: 'error', text: 'bad' },
   ])
+})
+
+test('the agy sample emits its response once and does not repeat the successful result', () => {
+  const sample = readFileSync(join(root, 'test', 'fixtures', 'agy-stream-sample.jsonl'), 'utf8')
+  assert.deepEqual(transcriptEntries(sample), [{ kind: 'text', text: 'OK\n' }])
+  assert.equal(LABELS.text, 'Agent')
+})
+
+test('the UI receives model specs and labels model choices without HTML', () => {
+  const routes = readFileSync(join(root, 'src', 'ui-routes.ts'), 'utf8')
+  assert.match(routes, /modelSpecs: MODEL_SPECS, defaultModel: DEFAULT_MODEL, defaultRoutineModel: DEFAULT_ROUTINE_MODEL/)
+  const app = readFileSync(join(root, 'ui', 'app.js'), 'utf8')
+  assert.match(app, /`\$\{m\} \(\$\{spec\.runner\} · \$\{spec\.tier\}\)`/)
+  assert.match(app, /channel default \(\$\{me\.defaultRoutineModel \?\? me\.defaultModel\}\)/)
 })
 
 test('App Home rule 1: only public channels and the viewer\'s own DM are listed', async () => {
@@ -184,10 +214,10 @@ test('rule 6: a routine made on the UI reports to WORKER_URL, never to the Acces
   assert.equal(workerOrigin({ ...ui, WORKER_URL: '' }), null)
   assert.equal(workerOrigin(ui), null)
 
-  // The create route takes its origin from workerOrigin, not from the request it was sent on.
+  // The create route takes its origin from routineCallbackOrigin, not from the request it was sent on.
   const routes = readFileSync(join(root, 'src', 'ui-routes.ts'), 'utf8')
   const create = routes.slice(routes.indexOf("a.action === 'create'"), routes.indexOf("a.action === 'update'"))
-  assert.match(create, /workerOrigin\(env\)/)
+  assert.match(create, /routineCallbackOrigin\(env\)/)
   assert.doesNotMatch(create, /url\.origin/)
   assert.match(readFileSync(join(root, 'wrangler.jsonc'), 'utf8'), /"WORKER_URL":\s*""/)
 })
@@ -195,4 +225,99 @@ test('rule 6: a routine made on the UI reports to WORKER_URL, never to the Acces
 test('rule 5: a HEAD on workers.dev /ui is redirected like a GET (SETUP step 7 checks it with curl -I)', () => {
   const routes = readFileSync(join(root, 'src', 'ui-routes.ts'), 'utf8')
   assert.match(routes, /request\.method === 'GET' \|\| request\.method === 'HEAD'\) && !isApi\) return Response\.redirect/)
+})
+
+
+test('Tailscale UI hosts may have a valid port, while Cloudflare hosts still may not', () => {
+  assert.equal(normaliseUiHost(' https://Agent.Example.com:443/ ', { allowPort: true }), 'agent.example.com:443')
+  assert.equal(normaliseUiHost('agent.example.com:1', { allowPort: true }), 'agent.example.com:1')
+  assert.equal(normaliseUiHost('agent.example.com:65535', { allowPort: true }), 'agent.example.com:65535')
+  for (const bad of ['agent.example.com:0', 'agent.example.com:01', 'agent.example.com:65536', 'agent.example.com:99999', 'localhost:8080', 'agent.example.com:8443/ui', 'agent.example.com:']) {
+    assert.equal(normaliseUiHost(bad, { allowPort: true }), null, bad)
+  }
+  assert.equal(normaliseUiHost('agent.example.com:8443'), null)
+  assert.equal(normaliseUiHost('agent.example.com', { allowPort: true }), 'agent.example.com')
+})
+
+test('the canonical UI origin normalizes port 443 without checking the auth configuration', () => {
+  assert.equal(canonicalUiOrigin({ UI_HOST: 'agent.example.com:443', UI_AUTH_MODE: 'tailscale' }), 'https://agent.example.com')
+  assert.equal(canonicalUiOrigin({ UI_HOST: 'agent.example.com:8443', UI_AUTH_MODE: 'tailscale' }), 'https://agent.example.com:8443')
+  assert.equal(canonicalUiOrigin({ UI_HOST: 'agent.example.com:443', UI_AUTH_MODE: 'cloudflare' }), null)
+  assert.equal(canonicalUiOrigin({ UI_HOST: 'agent.example.com' }), 'https://agent.example.com')
+})
+
+test('uiOrigin requires the configuration for the selected auth mode', () => {
+  const access = { UI_HOST: 'agent.example.com', ACCESS_TEAM_DOMAIN: 'myteam', ACCESS_AUD: 'a'.repeat(64) }
+  assert.equal(uiOrigin(access), 'https://agent.example.com')
+  assert.equal(uiOrigin({ ...access, UI_HOST: 'agent.example.com:8443' }), null)
+  const tailscale = { UI_HOST: 'agent.example.com:8443', UI_AUTH_MODE: 'tailscale', UI_SESSION_SECRET: ` ${'a'.repeat(64)} ` }
+  assert.equal(uiOrigin(tailscale), 'https://agent.example.com:8443')
+  assert.equal(uiOrigin({ ...tailscale, UI_SESSION_SECRET: 'abc' }), null)
+  assert.equal(uiOrigin({ ...tailscale, UI_HOST: 'agent.example.com:0' }), null)
+})
+
+test('workerOrigin rejects the canonical Tailscale UI origin, including a non-default port', () => {
+  const env = { UI_HOST: 'agent.example.com:8520', UI_AUTH_MODE: 'tailscale', WORKER_URL: 'https://agent.example.com:8520' }
+  assert.equal(workerOrigin(env), null)
+  assert.equal(workerOrigin({ ...env, WORKER_URL: 'https://agent.example.com:8520/' }), null)
+  assert.equal(workerOrigin({ ...env, WORKER_URL: 'https://worker.example.com' }), 'https://worker.example.com')
+})
+
+test('sandbox callback origins are strict URLs and never the UI origin', () => {
+  assert.equal(validateSandboxCallbackOrigin(' https://callback.example.com/ ', null), 'https://callback.example.com')
+  for (const bad of [
+    'https://callback.example.com//',
+    'https://callback.example.com/?',
+    'https://callback.example.com/#',
+    'https://callback.example.com/sandbox',
+    'https://user@callback.example.com',
+    'https://user:pass@callback.example.com',
+    'ftp://callback.example.com',
+    '',
+    undefined,
+  ]) {
+    assert.equal(validateSandboxCallbackOrigin(bad, null), null, String(bad))
+  }
+  assert.equal(validateSandboxCallbackOrigin('https://ui.example.com', 'https://ui.example.com'), null)
+  assert.equal(validateSandboxCallbackOrigin('https://ui.example.com', null), 'https://ui.example.com')
+})
+
+test('HTTP callback origins require a real non-default port and an allowed host', () => {
+  assert.equal(validateSandboxCallbackOrigin('http://172.30.0.1', null), null)
+  assert.equal(validateSandboxCallbackOrigin('http://172.30.0.1:80', null), null)
+  assert.equal(validateSandboxCallbackOrigin('http://172.30.0.1:8080', null), 'http://172.30.0.1:8080')
+  assert.equal(validateSandboxCallbackOrigin('http://127.0.0.1:8080', null), null)
+  assert.equal(validateSandboxCallbackOrigin('http://127.0.0.1:8080', null, { allowLoopback: false }), null)
+  assert.equal(validateSandboxCallbackOrigin('http://127.0.0.1:8080', null, { allowLoopback: true }), 'http://127.0.0.1:8080')
+  assert.equal(validateSandboxCallbackOrigin('http://127.0.0.1', null, { allowLoopback: true }), null)
+  assert.equal(validateSandboxCallbackOrigin('http://example.com:8080', null, { allowLoopback: true }), null)
+})
+
+test('routineCallbackOrigin and sandboxOrigin use an override fail-closed, then their fallback', () => {
+  const env = {
+    UI_HOST: 'agent.example.com:8443',
+    UI_AUTH_MODE: 'tailscale',
+    UI_SESSION_SECRET: 'a'.repeat(64),
+    WORKER_URL: 'https://worker.example.com',
+  }
+  assert.equal(routineCallbackOrigin(env), 'https://worker.example.com')
+  assert.equal(routineCallbackOrigin({ ...env, SANDBOX_CALLBACK_ORIGIN: 'https://callback.example.com/' }), 'https://callback.example.com')
+  assert.equal(routineCallbackOrigin({ ...env, SANDBOX_CALLBACK_ORIGIN: 'https://callback.example.com/sandbox' }), null)
+  assert.equal(sandboxOrigin(env, 'https://request.example.com'), 'https://request.example.com')
+  assert.equal(sandboxOrigin({ ...env, SANDBOX_CALLBACK_ORIGIN: 'https://callback.example.com' }, 'https://request.example.com'), 'https://callback.example.com')
+  assert.equal(sandboxOrigin({ ...env, SANDBOX_CALLBACK_ORIGIN: 'not a URL' }, 'https://request.example.com'), null)
+})
+
+test('a callback matching the UI is rejected even when the rest of UI auth is incomplete', () => {
+  const env = {
+    UI_HOST: 'agent.example.com:8520',
+    UI_AUTH_MODE: 'tailscale',
+    UI_SESSION_SECRET: 'short',
+    SANDBOX_CALLBACK_ORIGIN: 'https://agent.example.com:8520',
+    WORKER_URL: 'https://worker.example.com',
+  }
+  assert.equal(uiOrigin(env), null)
+  assert.equal(canonicalUiOrigin(env), 'https://agent.example.com:8520')
+  assert.equal(routineCallbackOrigin(env), null)
+  assert.equal(sandboxOrigin(env, 'https://request.example.com'), null)
 })

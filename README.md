@@ -108,9 +108,10 @@ sign-in with that in mind. Three things follow from it:
 
 - **Memory outlives the thread.** Anyone can teach the bot something, and the note is read by every
   later thread in that channel. Read the memory repo now and then, and delete what is wrong.
-- **Routines outlive the thread, and have no limits.** Anyone can make one, at any frequency (every
-  minute is allowed), and it runs until someone pauses or deletes it. Each run is a whole Claude turn
-  in a sandbox, so it costs money or plan usage. Check `routine list` in each channel, or the web UI.
+- **Routines outlive the thread.** Anyone can make one, and it runs until someone pauses or deletes
+  it. Cloudflare has no limits by default; Node defaults to 15-minute spacing, 10 routines per
+  channel and 30 overall. Each run is a whole Claude turn in a sandbox, so it costs money or plan
+  usage. Check `routine list` in each channel, or the web UI.
 - **The web UI sees everything**, private channels and channel secrets' names included. It is behind
   Cloudflare Access with a policy that lets in only you; keep it that way ([Web UI](#web-ui)).
 
@@ -242,7 +243,8 @@ gets a token for the memory repo; see [Memory](#memory).
 |---|---|
 | `src/index.ts` | The Slack events and interactivity routes, the sandbox doors, the queue consumer |
 | `src/thread.ts` | The thread rules: one turn at a time, dedupe, mid-turn follow-ups, when to pause |
-| `src/thread-state.ts` | The Durable Object that stores a thread and runs its alarm |
+| `src/thread-controller.ts` | Stores a thread, applies its rules and runs its alarm |
+| `src/thread-state.ts` | The Durable Object wrapper around the thread controller |
 | `src/thread-stub.ts` | Finds a thread's Durable Object by its channel and thread |
 | `src/turn.ts` | Starts one turn: prompt, tokens, launch |
 | `src/sandbox.ts` | E2B / Impello: find, create, pause, launch |
@@ -278,16 +280,17 @@ gets a token for the memory repo; see [Memory](#memory).
 | `box/files.mjs` | Runs inside the sandbox: downloads the turn's files before Claude starts |
 | `box/tools.mjs` | Runs inside the sandbox: Claude's commands to post a file or a canvas into its thread, to search public channels, to make and change routines, to follow a PR, and to drive a code channel |
 | `box/inbox.mjs`, `box/inbox-hook.mjs` | Runs inside the sandbox: follow-ups sent mid-turn, and the hook that hands them to Claude |
-| `box/CLAUDE.md` | The instructions Claude reads in the sandbox. Edit this to change the bot's behavior. |
+| `box/CLAUDE.md`, `box/GEMINI.md` | The instructions Claude or agy reads in the sandbox. Edit these to change the bot's behavior. |
 | `template/Dockerfile` | The sandbox image. Run `npm run template:build` after you change it. |
 
 ## Pick the model
 
-Each thread runs on **Opus** unless you say otherwise. Send `!model sonnet` (or `opus`, `haiku`) in
-the thread, on its own, to switch; `!model` alone shows the current one. A turn that is already
-running keeps its model, and the switch applies from the next turn. A channel can have its own
-default model, set on the web UI's Channels page; a thread's `!model` pick still wins over it. The
-aliases and the model ids they map to live in `src/models.ts`.
+Each thread runs on **neon** (agy) unless you say otherwise. Send `!model <alias>` in the thread,
+on its own, to switch; `!model` alone shows the current one. The aliases are `neon`, `hydrogen`,
+`carbon`, `opus`, `sonnet`, `haiku`, `agy-opus` and `agy-sonnet`. A turn that is already running
+keeps its model, and the switch applies from the next turn. A channel can have its own default
+model, set on the web UI's Channels page; a thread's `!model` pick still wins over it. The aliases,
+model ids, runners and tiers live in `src/models.ts`. Routines default to **hydrogen**.
 
 ## Memory
 
@@ -333,11 +336,12 @@ routine. It can also list this channel's routines, and pause, resume or delete o
   when it is back, not once per missed run. A run that cannot post (say the bot was removed from
   the channel) is recorded as failed and the routine keeps its schedule.
 
-**There are no limits** on how many routines there are or how often they run: every minute is
-allowed. Each run is a whole Claude turn in a sandbox, so a routine that runs every few minutes can
-cost real money on an API key, and a lot of them can use up a plan's limits. Check
-`routine list` in each channel now and then. **A routine outlives its thread**, like memory: anyone
-in the workspace can make one, and it keeps running until someone pauses or deletes it.
+Cloudflare has **no routine limits by default**. Node defaults to at least 15 minutes between runs,
+10 routines per channel and 30 overall; environment variables can override those limits. Each run is
+a whole Claude turn in a sandbox, so a routine that runs every few minutes can cost real money on an
+API key, and a lot of them can use up a plan's limits. Check `routine list` in each channel now and
+then. **A routine outlives its thread**, like memory: anyone in the workspace can make one, and it
+keeps running until someone pauses or deletes it.
 
 ## Following PRs
 

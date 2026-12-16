@@ -93,7 +93,7 @@ test('anything that is not a Stop click is ignored, and only Slack response urls
 })
 
 test('the progress door reads the thread from the token and the interactive route checks the signature', () => {
-  const index = readFileSync(join(root, 'src', 'index.ts'), 'utf8')
+  const index = readFileSync(join(root, 'src', 'app.ts'), 'utf8')
   const progress = index.slice(index.indexOf('async function sandboxProgress'), index.indexOf('async function slackInteractive'))
   assert.match(progress, /verifyCallbackToken\(env\.CALLBACK_SECRET, token, body\.turnId\)/)
   assert.match(progress, /const { channel, threadTs, turnId } = verified\.claims/)
@@ -104,7 +104,7 @@ test('the progress door reads the thread from the token and the interactive rout
 })
 
 test('the answer is posted before the status message is deleted', () => {
-  const index = readFileSync(join(root, 'src', 'index.ts'), 'utf8')
+  const index = readFileSync(join(root, 'src', 'app.ts'), 'utf8')
   const callback = index.slice(index.indexOf('async function sandboxCallback'), index.indexOf('async function sandboxProgress'))
   assert.ok(callback.indexOf('await postInThread(env, channel, threadTs, text)') < callback.indexOf('deleteMessage(env, channel, claim.statusTs)'))
 })

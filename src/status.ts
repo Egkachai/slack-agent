@@ -1,6 +1,6 @@
 /**
  * The live status message: the rules for what it says and for reading a Stop click. Plain
- * functions, so they can be tested without Slack. The I/O lives in src/turn.ts and src/index.ts.
+ * functions, so they can be tested without Slack. The I/O lives in src/turn.ts and src/app.ts.
  *
  * While a turn runs, the thread shows ONE status message under the user's message:
  *

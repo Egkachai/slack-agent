@@ -1,5 +1,16 @@
+import { accessSync, constants } from 'node:fs'
 import type { ThreadState } from './thread-state.ts'
+import type { LocalThreadNamespace } from './thread-controller.ts'
 import type { TurnJob } from './turn.ts'
+
+export type AgySlotPoolLike = {
+  acquire(
+    turnId: string,
+    opts: { timeoutMs: number; deadlineMs: number; onQueued?: (position: number, signal: AbortSignal) => void | Promise<void> },
+  ): Promise<boolean>
+  release(turnId: string): void
+  isClosed?(): boolean
+}
 
 /**
  * Everything the Worker reads from Cloudflare. Secrets are set with `wrangler secret put`
@@ -12,6 +23,30 @@ export interface Env {
   DB: D1Database
   /** Every turn's Claude transcript, kept forever (src/transcripts.ts). */
   TRANSCRIPTS: R2Bucket
+
+  RUNTIME?: 'cloudflare' | 'node'
+  DATA_DIR?: string
+  LOCAL_THREADS?: LocalThreadNamespace
+  SANDBOX_CALLBACK_ORIGIN?: string
+  UI_AUTH_MODE?: 'cloudflare' | 'tailscale'
+  UI_SOCKET_PATH?: string
+  UI_SESSION_SECRET?: string
+  ALLOWED_TAILSCALE_USERS?: string
+  ALLOWED_SLACK_USERS?: string
+  MEMORY_BACKEND?: 'github' | 'local-git'
+  MEMORY_GIT_PATH?: string
+  MIN_ROUTINE_INTERVAL_MINUTES?: string
+  MAX_ROUTINES_PER_CHANNEL?: string
+  MAX_ROUTINES_TOTAL?: string
+  DOCKER_NETWORK?: string
+  DOCKER_DNS?: string
+  SANDBOX_RUNTIME_DIR?: string
+  SANDBOX_STOPPED_GC_HOURS?: string
+  AGY_OAUTH_TOKEN_PATH?: string
+  MAX_CONCURRENT_AGY_TURNS?: string
+  AGY_QUEUE_WAIT_TIMEOUT_MS?: string
+  MAX_DAILY_TURNS?: string
+  AGY_SLOTS?: AgySlotPoolLike
 
   // Slack app (Basic Information and OAuth & Permissions pages)
   SLACK_SIGNING_SECRET: string
@@ -33,8 +68,8 @@ export interface Env {
   // `npm run setup`. Changing it makes every stored channel secret unreadable.
   CHANNEL_SECRETS_KEY?: string
 
-  // GitHub App, REQUIRED. The bot's memory lives in a repo it reaches through the App, and the
-  // same App lets it open pull requests. A turn refuses to start without it (src/github.ts).
+  // GitHub App: required for GitHub-backed memory and sandbox GitHub access, optional for local-git
+  // memory without GitHub access. A turn refuses a missing required setup (src/github.ts).
   GITHUB_APP_ID: string
   GITHUB_APP_PRIVATE_KEY: string
   GITHUB_INSTALLATION_ID?: string
@@ -67,6 +102,39 @@ export interface Env {
 
   MAX_TURN_MINUTES: string
   IDLE_PAUSE_MINUTES: string
+}
+
+export function agyAuth(env: Pick<Env, 'SANDBOX_PROVIDER' | 'AGY_OAUTH_TOKEN_PATH'>): { tokenPath: string } | { missing: string } {
+  if ((env.SANDBOX_PROVIDER ?? '').toLowerCase() !== 'docker') return { missing: 'agy turns require SANDBOX_PROVIDER=docker.' }
+  const tokenPath = env.AGY_OAUTH_TOKEN_PATH?.trim()
+  if (!tokenPath) return { missing: 'Set AGY_OAUTH_TOKEN_PATH to a readable agy OAuth token file.' }
+  try {
+    accessSync(tokenPath, constants.R_OK)
+  } catch {
+    return { missing: `The agy OAuth token file is not readable: ${tokenPath}` }
+  }
+  return { tokenPath }
+}
+
+export function maxConcurrentAgyTurns(env: { MAX_CONCURRENT_AGY_TURNS?: string }): number {
+  return positiveInteger(env.MAX_CONCURRENT_AGY_TURNS, 1)
+}
+
+export function agyQueueWaitTimeoutMs(env: { AGY_QUEUE_WAIT_TIMEOUT_MS?: string }): number {
+  return positiveInteger(env.AGY_QUEUE_WAIT_TIMEOUT_MS, 600_000)
+}
+
+export function maxDailyTurns(env: { RUNTIME?: string; MAX_DAILY_TURNS?: string }): number {
+  const value = env.MAX_DAILY_TURNS?.trim()
+  const parsed = Number(value)
+  if (value && Number.isInteger(parsed) && parsed >= 0) return parsed
+  return env.RUNTIME === 'node' ? 100 : 0
+}
+
+function positiveInteger(value: string | undefined, fallback: number): number {
+  const trimmed = value?.trim()
+  const parsed = Number(trimmed)
+  return trimmed && Number.isInteger(parsed) && parsed > 0 ? parsed : fallback
 }
 
 export function maxTurnMs(env: Env) {

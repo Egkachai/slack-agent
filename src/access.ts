@@ -14,7 +14,17 @@
  * 3. WHO IT IS COMES FROM THE JWT. The page shows the email, and changes record it as `updated_by`.
  *
  * The checks are plain functions (tested without the network); `accessKeys` is the one fetch.
+ * Tailscale mode instead accepts a revocable HMAC-signed session cookie, or its verified identity
+ * headers for a login in ALLOWED_TAILSCALE_USERS. Both modes fail closed when not configured.
  */
+
+import { isSlackUserAllowed } from './access-slack.ts'
+import { dbChanges, dbFirst, dbRun } from './db.ts'
+import { canonicalUiOrigin, uiOrigin } from './ui.ts'
+
+export const UI_SESSION_COOKIE = '__Host-slack_agent_ui'
+export const UI_LOGIN_TTL_MS = 5 * 60_000
+export const UI_SESSION_TTL_MS = 24 * 60 * 60_000
 
 export interface AccessConfig {
   /** `https://<team>.cloudflareaccess.com`, from normaliseTeamDomain. */
@@ -51,6 +61,126 @@ export function accessConfig(env: { ACCESS_TEAM_DOMAIN?: string; ACCESS_AUD?: st
   const aud = (env.ACCESS_AUD ?? '').trim()
   if (!issuer || !/^[A-Za-z0-9]{16,128}$/.test(aud)) return null
   return { issuer, aud }
+}
+
+export interface UiAuthEnv {
+  DB?: D1Database
+  RUNTIME?: string
+  UI_HOST?: string
+  UI_AUTH_MODE?: string
+  UI_SESSION_SECRET?: string
+  ALLOWED_SLACK_USERS?: string
+  ALLOWED_TAILSCALE_USERS?: string
+  ACCESS_TEAM_DOMAIN?: string
+  ACCESS_AUD?: string
+}
+
+type UiLoginEnv = UiAuthEnv & { DB: D1Database }
+
+export function isValidSessionSecret(secret: string | undefined): boolean {
+  return /^[0-9a-f]{64,}$/i.test((secret ?? '').trim())
+}
+
+export interface UiSessionPayload {
+  jti: string
+  aud: string
+  sub: string
+  exp: number
+}
+
+export async function signUiSessionCookie(secret: string, payload: UiSessionPayload): Promise<string> {
+  const body = toB64Url(new TextEncoder().encode(JSON.stringify(payload)))
+  const key = await sessionKey(secret)
+  const signature = new Uint8Array(await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(body)))
+  return `${body}.${toB64Url(signature)}`
+}
+
+export async function verifyUiSessionCookie(secret: string, token: string, expectedAud: string, nowSeconds = Math.floor(Date.now() / 1000)): Promise<UiSessionPayload | null> {
+  const parts = token.split('.')
+  if (parts.length !== 2) return null
+  try {
+    const key = await sessionKey(secret)
+    const valid = await crypto.subtle.verify('HMAC', key, fromB64Url(parts[1]), new TextEncoder().encode(parts[0]))
+    if (!valid) return null
+    const payload = JSON.parse(new TextDecoder().decode(fromB64Url(parts[0]))) as Partial<UiSessionPayload> | null
+    if (!payload || typeof payload !== 'object') return null
+    if (payload.aud !== expectedAud) return null
+    if (typeof payload.exp !== 'number' || payload.exp <= nowSeconds) return null
+    if (typeof payload.jti !== 'string' || !payload.jti || typeof payload.sub !== 'string' || !payload.sub) return null
+    return { jti: payload.jti, aud: payload.aud, sub: payload.sub, exp: payload.exp }
+  } catch {
+    return null
+  }
+}
+
+export function parseCookieHeader(header: string | null, name: string): string | null {
+  if (!header) return null
+  for (const part of header.split(';')) {
+    const cookie = part.trim()
+    const equals = cookie.indexOf('=')
+    if (equals > 0 && cookie.slice(0, equals) === name) return cookie.slice(equals + 1).trim() || null
+  }
+  return null
+}
+
+export async function createUiLoginToken(env: UiLoginEnv, userId: string, now = Date.now()): Promise<{ token: string; url: string } | null> {
+  const home = uiOrigin(env)
+  if (!home) return null
+  const token = hex(crypto.getRandomValues(new Uint8Array(32)))
+  const tokenHash = await sha256Hex(token)
+  await dbRun(env, 'INSERT INTO ui_login_tokens (token_hash, user_id, expires_at, used_at) VALUES (?, ?, ?, NULL)', tokenHash, userId, now + UI_LOGIN_TTL_MS)
+  return { token, url: `${home}/ui/auth?t=${token}` }
+}
+
+export async function redeemUiLoginToken(
+  env: UiLoginEnv,
+  rawToken: string | null,
+  expectedAud: string,
+  now = Date.now(),
+): Promise<{ ok: true; cookieValue: string; userId: string } | { ok: false; error: string }> {
+  if (!isValidSessionSecret(env.UI_SESSION_SECRET)) return { ok: false, error: 'Tailscale UI auth is not configured.' }
+  if (!rawToken || !/^[0-9a-f]{64}$/i.test(rawToken)) return { ok: false, error: 'That login link is not valid.' }
+  const tokenHash = await sha256Hex(rawToken)
+  const changes = await dbChanges(
+    env,
+    'UPDATE ui_login_tokens SET used_at = ? WHERE token_hash = ? AND used_at IS NULL AND expires_at > ?',
+    now,
+    tokenHash,
+    now,
+  )
+  if (changes !== 1) return { ok: false, error: 'That login link has expired or was already used.' }
+  const login = await dbFirst<{ user_id: string }>(env, 'SELECT user_id FROM ui_login_tokens WHERE token_hash = ?', tokenHash)
+  if (!login || !isSlackUserAllowed(env, login.user_id)) return { ok: false, error: 'This Slack user is not allowed to use the web UI.' }
+
+  const jti = crypto.randomUUID()
+  const sub = `slack:${login.user_id}`
+  const expiresAtMs = now + UI_SESSION_TTL_MS
+  const exp = Math.floor(expiresAtMs / 1000)
+  await dbRun(env, 'INSERT INTO ui_sessions (jti, sub, expires_at, revoked_at) VALUES (?, ?, ?, NULL)', jti, sub, expiresAtMs)
+  const cookieValue = await signUiSessionCookie(env.UI_SESSION_SECRET!.trim(), { jti, aud: expectedAud, sub, exp })
+  return { ok: true, cookieValue, userId: login.user_id }
+}
+
+export async function revokeUserUiSessions(env: UiLoginEnv, userId: string, now = Date.now()): Promise<number> {
+  return dbChanges(env, 'UPDATE ui_sessions SET revoked_at = ? WHERE sub = ? AND revoked_at IS NULL', now, `slack:${userId}`)
+}
+
+async function sessionKey(secret: string): Promise<CryptoKey> {
+  return crypto.subtle.importKey('raw', new TextEncoder().encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign', 'verify'])
+}
+
+async function sha256Hex(value: string): Promise<string> {
+  return hex(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value))))
+}
+
+function hex(bytes: Uint8Array): string {
+  return [...bytes].map((b) => b.toString(16).padStart(2, '0')).join('')
+}
+
+function toB64Url(bytes: Uint8Array): string {
+  let raw = ''
+  for (const byte of bytes) raw += String.fromCharCode(byte)
+  return btoa(raw).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '')
 }
 
 export interface AccessJwk extends JsonWebKey {
@@ -127,16 +257,53 @@ export async function accessKeys(issuer: string, refresh: boolean, now = Date.no
   return keys
 }
 
-/** The whole check for one request: rules 1 to 3. */
-export async function accessIdentity(request: Request, env: { ACCESS_TEAM_DOMAIN?: string; ACCESS_AUD?: string }): Promise<AccessResult> {
-  const config = accessConfig(env)
-  if (!config) return { ok: false, status: 503, error: 'The web UI is not set up: set ACCESS_TEAM_DOMAIN and ACCESS_AUD (README, "Web UI").' }
-  try {
-    return await verifyAccessJwt(request.headers.get('cf-access-jwt-assertion'), config, (refresh) => accessKeys(config.issuer, refresh))
-  } catch (err) {
-    console.error('could not check the Access token:', (err as Error).message)
-    return { ok: false, status: 502, error: 'could not reach Cloudflare Access to check the sign-in' }
+/** The whole check for one request: Cloudflare Access, or the Tailscale cookie/header modes. */
+export async function accessIdentity(request: Request, env: UiAuthEnv): Promise<AccessResult> {
+  if (env.UI_AUTH_MODE !== 'tailscale') {
+    const config = accessConfig(env)
+    if (!config) return { ok: false, status: 503, error: 'The web UI is not set up: set ACCESS_TEAM_DOMAIN and ACCESS_AUD (README, "Web UI").' }
+    try {
+      return await verifyAccessJwt(request.headers.get('cf-access-jwt-assertion'), config, (refresh) => accessKeys(config.issuer, refresh))
+    } catch (err) {
+      console.error('could not check the Access token:', (err as Error).message)
+      return { ok: false, status: 502, error: 'could not reach Cloudflare Access to check the sign-in' }
+    }
   }
+
+  if (!isValidSessionSecret(env.UI_SESSION_SECRET)) {
+    return { ok: false, status: 503, error: 'Tailscale UI auth is not configured: set UI_HOST and a 64-hex UI_SESSION_SECRET.' }
+  }
+  if (!env.DB) {
+    return { ok: false, status: 503, error: 'Tailscale UI auth requires DB for session verification.' }
+  }
+  const aud = canonicalUiOrigin(env)
+  if (!aud) {
+    return { ok: false, status: 503, error: 'Tailscale UI auth is not configured: set UI_HOST and a 64-hex UI_SESSION_SECRET.' }
+  }
+  const secret = env.UI_SESSION_SECRET!.trim()
+  const cookie = parseCookieHeader(request.headers.get('cookie'), UI_SESSION_COOKIE)
+  const payload = cookie ? await verifyUiSessionCookie(secret, cookie, aud) : null
+  if (payload?.sub.startsWith('slack:')) {
+    const userId = payload.sub.slice(6)
+    if (isSlackUserAllowed(env, userId)) {
+      const session = await dbFirst<{ jti: string }>(
+        env as UiAuthEnv & { DB: D1Database },
+        'SELECT jti FROM ui_sessions WHERE jti = ? AND sub = ? AND revoked_at IS NULL AND expires_at > ?',
+        payload.jti,
+        payload.sub,
+        Date.now(),
+      )
+      if (session) return { ok: true, identity: { email: payload.sub } }
+    }
+  }
+
+  const login = request.headers.get('tailscale-user-login')?.trim().toLowerCase()
+  const name = request.headers.get('tailscale-user-name')?.trim()
+  if (login && name) {
+    const allowed = new Set((env.ALLOWED_TAILSCALE_USERS ?? '').toLowerCase().split(/[\s,]+/).map((user) => user.trim()).filter(Boolean))
+    if (allowed.has(login)) return { ok: true, identity: { email: login } }
+  }
+  return { ok: false, status: 403, error: 'Sign in required: send "!ui" in a Slack DM to the bot for a one-time login link.' }
 }
 
 function decodeJson(part: string): unknown {

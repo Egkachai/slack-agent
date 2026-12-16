@@ -2,7 +2,8 @@
  * The rules for the web UI (/ui): what its API accepts. The routes are in src/ui-routes.ts, the
  * pages in ui/, and the sign-in check in src/access.ts.
  *
- * 1. EVERY /ui PATH IS BEHIND ACCESS, pages and API alike (src/access.ts).
+ * 1. EVERY /ui PATH IS BEHIND THE SELECTED AUTH, pages and API alike; only one-time Tailscale token
+ *    redemption runs first (src/access.ts).
  * 2. A CHANGE MUST COME FROM THE PAGE. A write is a POST with a JSON body and an Origin header equal
  *    to the Worker's own. A form on another site cannot send JSON without the browser asking first,
  *    and cannot fake the Origin, so a signed-in person's Access cookie cannot be used against them.
@@ -13,12 +14,12 @@
  * 5. THE UI HAS ITS OWN HOST. Cloudflare Access can only put a path behind sign-in on a domain in
  *    your own Cloudflare account; on workers.dev its one switch covers the whole host, which would
  *    lock Slack and GitHub out. So the UI lives on a custom domain (UI_HOST, attached to this Worker
- *    by `npm run setup`), Access covers that host, and Slack and GitHub stay on workers.dev. Every
- *    link to the UI uses UI_HOST. Without UI_HOST and Access both set, the UI is not set up.
+ *    by `npm run setup`), Access covers that host, and Slack and GitHub stay on workers.dev. Tailscale
+ *    mode instead permits a local port and requires a signed-session secret. Every link uses UI_HOST.
  * 6. A JOB NEVER POINTS AT THE UI HOST. A routine stores the origin its sandbox reports back to, and
- *    the sandbox has no Access cookie, so on UI_HOST every report would land on Access's sign-in
- *    page and the answer would be lost. A routine made on the UI takes WORKER_URL (the workers.dev
- *    address, written by `npm run setup`), never the address the page was loaded from.
+ *    the sandbox has no UI sign-in cookie, so on UI_HOST every report would land on a sign-in page
+ *    and the answer would be lost. A routine made on the UI takes SANDBOX_CALLBACK_ORIGIN when set,
+ *    else WORKER_URL, never the address the page was loaded from.
  */
 
 import { accessConfig } from './access.ts'
@@ -35,28 +36,58 @@ export function checkWrite(req: { method: string; contentType: string | null; or
   return null
 }
 
-/**
- * Rule 5: UI_HOST as a bare lowercase hostname, or null. A URL, a path or a port is trimmed or
- * refused, and so is a workers.dev host: Access cannot cover one path there without covering Slack's.
- */
-export function normaliseUiHost(raw: string | undefined): string | null {
-  const host = (raw ?? '').trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/+$/, '')
-  if (!/^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(host)) return null
-  if (host === 'workers.dev' || host.endsWith('.workers.dev')) return null
-  return host
+export interface UiOriginEnv {
+  UI_HOST?: string
+  UI_AUTH_MODE?: string
+  UI_SESSION_SECRET?: string
+  ACCESS_TEAM_DOMAIN?: string
+  ACCESS_AUD?: string
 }
 
-/** Rule 5: `https://<UI_HOST>` when the UI is set up (its host and Access both), else null. */
-export function uiOrigin(env: { UI_HOST?: string; ACCESS_TEAM_DOMAIN?: string; ACCESS_AUD?: string }): string | null {
-  const host = normaliseUiHost(env.UI_HOST)
-  return host && accessConfig(env) ? `https://${host}` : null
+export interface CallbackOriginEnv extends UiOriginEnv {
+  WORKER_URL?: string
+  SANDBOX_CALLBACK_ORIGIN?: string
+}
+
+/**
+ * Rule 5: UI_HOST as a bare lowercase hostname, or null. Tailscale's local listener may include a
+ * port; Cloudflare keeps the original port-free custom-domain behavior.
+ */
+export function normaliseUiHost(raw: string | undefined, opts?: { allowPort?: boolean }): string | null {
+  const value = (raw ?? '').trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/+$/, '')
+  const match = value.match(/^(.*?)(?::([0-9]+))?$/)
+  if (!match) return null
+  const host = match[1]
+  const port = match[2]
+  if (!/^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(host)) return null
+  if (host === 'workers.dev' || host.endsWith('.workers.dev') || host === 'localhost') return null
+  if (port !== undefined) {
+    if (opts?.allowPort !== true || !/^[1-9][0-9]{0,4}$/.test(port) || Number(port) > 65535) return null
+  }
+  return port === undefined ? host : `${host}:${port}`
+}
+
+/** The canonical UI origin, independent of whether the rest of its auth setup is complete. */
+export function canonicalUiOrigin(env: { UI_HOST?: string; UI_AUTH_MODE?: string }): string | null {
+  const host = normaliseUiHost(env.UI_HOST, { allowPort: env.UI_AUTH_MODE === 'tailscale' })
+  return host ? new URL(`https://${host}`).origin : null
+}
+
+/** Rule 5: the UI origin when both its host and selected auth mode are configured, else null. */
+export function uiOrigin(env: UiOriginEnv): string | null {
+  if (env.UI_AUTH_MODE === 'tailscale') {
+    const origin = canonicalUiOrigin(env)
+    return origin && /^[0-9a-f]{64,}$/i.test((env.UI_SESSION_SECRET ?? '').trim()) ? origin : null
+  }
+  const origin = canonicalUiOrigin({ UI_HOST: env.UI_HOST, UI_AUTH_MODE: 'cloudflare' })
+  return origin && accessConfig(env) ? origin : null
 }
 
 /**
  * Rule 6: the Worker's own (workers.dev) origin from WORKER_URL, or null when it is unset, not an
- * https URL, or the UI's host.
+ * https URL, or the UI's canonical origin.
  */
-export function workerOrigin(env: { WORKER_URL?: string; UI_HOST?: string; ACCESS_TEAM_DOMAIN?: string; ACCESS_AUD?: string }): string | null {
+export function workerOrigin(env: CallbackOriginEnv): string | null {
   let origin: string
   try {
     const url = new URL((env.WORKER_URL ?? '').trim())
@@ -65,8 +96,42 @@ export function workerOrigin(env: { WORKER_URL?: string; UI_HOST?: string; ACCES
   } catch {
     return null
   }
-  const ui = normaliseUiHost(env.UI_HOST)
-  return ui && origin === `https://${ui}` ? null : origin
+  const ui = canonicalUiOrigin(env)
+  return ui !== null && origin === ui ? null : origin
+}
+
+/** The external origin sandboxes may call back, never the UI origin. */
+export function validateSandboxCallbackOrigin(raw: string | undefined, uiCanonicalOrigin: string | null, opts?: { allowLoopback?: boolean }): string | null {
+  const trimmed = (raw ?? '').trim()
+  if (!trimmed || !/^https?:\/\/[^/?#@]+\/?$/.test(trimmed)) return null
+  let url: URL
+  try {
+    url = new URL(trimmed)
+  } catch {
+    return null
+  }
+  if (url.username || url.password || url.pathname !== '/' || url.search !== '' || url.hash !== '') return null
+  const localHttp =
+    url.protocol === 'http:' &&
+    url.port !== '' &&
+    (url.hostname === '172.30.0.1' || (opts?.allowLoopback === true && url.hostname === '127.0.0.1'))
+  if (url.protocol !== 'https:' && !localHttp) return null
+  if (uiCanonicalOrigin !== null && url.origin === uiCanonicalOrigin) return null
+  return url.origin
+}
+
+export function routineCallbackOrigin(env: CallbackOriginEnv, opts?: { allowLoopback?: boolean }): string | null {
+  if ((env.SANDBOX_CALLBACK_ORIGIN ?? '').trim()) {
+    return validateSandboxCallbackOrigin(env.SANDBOX_CALLBACK_ORIGIN, canonicalUiOrigin(env), opts)
+  }
+  return workerOrigin(env)
+}
+
+export function sandboxOrigin(env: CallbackOriginEnv, fallbackOrigin: string, opts?: { allowLoopback?: boolean }): string | null {
+  if ((env.SANDBOX_CALLBACK_ORIGIN ?? '').trim()) {
+    return validateSandboxCallbackOrigin(env.SANDBOX_CALLBACK_ORIGIN, canonicalUiOrigin(env), opts)
+  }
+  return fallbackOrigin
 }
 
 /** A Slack message ts, as a thread id: seconds, a dot, microseconds. */
@@ -93,14 +158,14 @@ export type UiRoutineAction =
  * What the Routines page sent. The prompt, schedule, time zone and model follow the same rules as
  * a routine made from a thread (checkRoutineAction); the time zone defaults to UTC.
  */
-export function checkUiRoutine(body: unknown, now = Date.now()): Checked<UiRoutineAction> {
+export function checkUiRoutine(body: unknown, now = Date.now(), opts?: { minIntervalMinutes?: number }): Checked<UiRoutineAction> {
   const b = (body ?? {}) as Record<string, unknown>
   if (b.action === 'pause' || b.action === 'resume' || b.action === 'delete') {
     if (!isRoutineId(b.id)) return { ok: false, error: 'That is not a routine id.' }
     return { ok: true, value: { action: b.action, id: b.id } }
   }
   if (b.action !== 'create' && b.action !== 'update') return { ok: false, error: 'The action must be create, update, pause, resume or delete.' }
-  const fields = checkRoutineAction({ action: 'create', prompt: b.prompt, cron: b.cron, timezone: b.timezone, model: b.model }, now)
+  const fields = checkRoutineAction({ action: 'create', prompt: b.prompt, cron: b.cron, timezone: b.timezone, model: b.model }, now, opts)
   if (!fields.ok) return fields
   if (fields.value.action !== 'create') return { ok: false, error: 'unexpected routine check' }
   const { prompt, cron } = fields.value

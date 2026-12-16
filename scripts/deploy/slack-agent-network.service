@@ -1,0 +1,17 @@
+[Unit]
+Description=Slack agent sandbox network isolation
+After=docker.service ufw.service
+Wants=ufw.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+# systemd forbids Restart=on-failure for oneshot units. The setup script waits up
+# to 45 seconds for the tunnel container; this timeout bounds the whole start.
+TimeoutStartSec=90s
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/slack-agent-network-setup
+ExecStop=/usr/local/sbin/slack-agent-network-setup --teardown
+
+[Install]
+WantedBy=multi-user.target

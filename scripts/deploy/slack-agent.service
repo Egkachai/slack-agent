@@ -1,0 +1,19 @@
+[Unit]
+Description=Slack agent Node runtime
+StartLimitIntervalSec=120
+StartLimitBurst=10
+
+[Service]
+WorkingDirectory=%h/services/slack-agent
+EnvironmentFile=%h/.config/slack-agent/env
+Environment=PATH=%h/.nvm/versions/node/v24.13.0/bin:%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+RuntimeDirectory=slack-agent
+RuntimeDirectoryMode=0700
+ExecStartPre=%h/services/slack-agent/scripts/verify-linux-network.sh
+ExecStart=%h/.nvm/versions/node/v24.13.0/bin/node --experimental-strip-types %h/services/slack-agent/src/runtime-node/server.ts
+ExecStartPost=/bin/sh -c 'for i in $(seq 1 50); do [ -S %t/slack-agent/ui.sock ] && break; sleep 0.2; done; test -S %t/slack-agent/ui.sock && tailscale serve --bg --https=8520 unix:%t/slack-agent/ui.sock && tailscale serve status'
+Restart=on-failure
+RestartSec=5s
+
+[Install]
+WantedBy=default.target

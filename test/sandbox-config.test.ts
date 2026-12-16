@@ -1,5 +1,5 @@
 // I-4: a sandbox is paused, never killed, on timeout, so the thread's Claude transcript survives.
-// Read from disk because src/sandbox.ts imports text modules that only Wrangler can load.
+// Read from disk to check the sandbox provider's source-level safety rules.
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -63,8 +63,13 @@ test('the sandbox gets the file helper and Claude gets its tools, with their own
   assert.match(source, /AGENT_TOOLS_TOKEN: launch\.toolsToken/)
   const runner = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'box', 'run-turn.mjs'), 'utf8')
   assert.match(runner, /from '\.\/files\.mjs'/)
-  // The download grants are read and deleted before Claude starts.
-  assert.ok(runner.indexOf('await fetchFiles(workDir)') < runner.indexOf("spawn('claude'"))
+  // The download grants are read and deleted before Claude or agy starts.
+  const claudeFn = runner.slice(runner.indexOf('async function runClaude'), runner.indexOf('async function runAgy'))
+  const agyFn = runner.slice(runner.indexOf('async function runAgy'))
+  assert.ok(claudeFn.indexOf('await fetchFiles(workDir,') >= 0)
+  assert.ok(claudeFn.indexOf('await fetchFiles(workDir,') < claudeFn.indexOf("spawn('claude'"))
+  assert.ok(agyFn.indexOf('await fetchFiles(workDir,') >= 0)
+  assert.ok(agyFn.indexOf('await fetchFiles(workDir,') < agyFn.indexOf("spawn('agy'"))
 })
 
 test('memory: the runner pulls before Claude, reads changes under the lock, and pushes beside the answer', () => {
@@ -72,7 +77,12 @@ test('memory: the runner pulls before Claude, reads changes under the lock, and 
   assert.match(source, /MEMORY_URL: launch\.memoryUrl/)
   const runner = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'box', 'run-turn.mjs'), 'utf8')
   assert.match(runner, /from '\.\/memory\.mjs'/)
-  assert.ok(runner.indexOf('await loadMemory()') < runner.indexOf("spawn('claude'"))
+  const claudeFn = runner.slice(runner.indexOf('async function runClaude'), runner.indexOf('async function runAgy'))
+  const agyFn = runner.slice(runner.indexOf('async function runAgy'))
+  assert.ok(claudeFn.indexOf('await loadMemory()') >= 0)
+  assert.ok(claudeFn.indexOf('await loadMemory()') < claudeFn.indexOf("spawn('claude'"))
+  assert.ok(agyFn.indexOf('await loadMemory()') >= 0)
+  assert.ok(agyFn.indexOf('await loadMemory()') < agyFn.indexOf("spawn('agy'"))
   assert.ok(runner.indexOf('memorySnapshot = snapshotMemory()') < runner.lastIndexOf('rmSync(LOCK, { force: true })'))
 })
 

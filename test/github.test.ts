@@ -113,6 +113,10 @@ test('the GitHub App and the memory repo are required, each with a sentence sayi
   assert.match(githubMissing({ GITHUB_APP_ID: '1', GITHUB_APP_PRIVATE_KEY: 'k', MEMORY_REPO: 'bot-memory' })[0], /owner\/name/)
 })
 
+test('local-git memory needs no GitHub App or memory repository', () => {
+  assert.deepEqual(githubMissing({ MEMORY_BACKEND: 'local-git', GITHUB_APP_ID: '', GITHUB_APP_PRIVATE_KEY: '', MEMORY_REPO: '' }), [])
+})
+
 test('parseRepo takes owner/name and nothing that could bend a URL', () => {
   assert.deepEqual(parseRepo(' me/bot-memory '), { owner: 'me', name: 'bot-memory' })
   for (const bad of ['', 'me', 'me/', 'me/a/b', 'me/..', '../x', 'me/a?b', 'me/a#b', undefined]) assert.equal(parseRepo(bad), null, String(bad))
