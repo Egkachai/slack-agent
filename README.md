@@ -130,7 +130,8 @@ same App lets it clone your repos, push a branch and open a pull request.
    copy it; setup never prints it).
 3. Repository permissions: **Contents: Read and write**, **Pull requests: Read and write**,
    **Checks: Read-only**, **Commit statuses: Read-only**, **Actions: Read-only** (so the bot can see
-   why CI failed on its PR and read the failed job's log). Metadata (read) is added for you.
+   why CI failed on its PR and read the failed job's log), **Issues: Read-only** (GitHub requires it
+   for the Issue comment event). Metadata (read) is added for you.
    Under **Subscribe to events**, tick **Check run**, **Status**, **Pull request**,
    **Pull request review**, **Pull request review comment** and **Issue comment**.
 4. "Where can this GitHub App be installed?": **Only on this account**. Click **Create**.
@@ -143,7 +144,7 @@ same App lets it clone your repos, push a branch and open a pull request.
    `GITHUB_WEBHOOK_SECRET`, and run setup again: a value you give always replaces the stored one.
 
 Made the App before this step existed? Open it (Developer settings > GitHub Apps > Edit), do steps
-2 and 3 (including Checks, Commit statuses and Actions: Read-only), and accept the new permissions on
+2 and 3 (including Checks, Commit statuses, Actions and Issues: Read-only), and accept the new permissions on
 the install page (GitHub emails you a link). Until you accept them, the bot still opens PRs but
 cannot see why CI failed.
 
