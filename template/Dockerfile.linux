@@ -2,10 +2,12 @@ FROM node:22-bookworm
 
 ARG CLAUDE_VERSION=2.1.346
 ARG CLAUDE_SHA256
-ARG AGY_VERSION=1.5.31
+ARG AGY_VERSION=1.6.2
 ARG AGY_SHA256
 
 LABEL claude_version="${CLAUDE_VERSION}" claude_sha256="${CLAUDE_SHA256}" agy_version="${AGY_VERSION}" agy_sha256="${AGY_SHA256}"
+# A Coolify host deletes unused images every night unless they carry this label.
+LABEL coolify.managed="true"
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl git jq ripgrep \

@@ -3,7 +3,7 @@ set -euo pipefail
 
 REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 STATE_FILE="${STATE_FILE:-/run/slack-agent-network.state}"
-IMAGE_TAG="${IMAGE_TAG:-slack-agent-linux:claude2.1.346-agy1.5.31}"
+IMAGE_TAG="${IMAGE_TAG:-slack-agent-linux:claude2.1.346-agy1.6.2}"
 TAILNET_HOST_IP="${TAILNET_HOST_IP:-}"
 SKIP_TAILNET_CHECKS="${SKIP_TAILNET_CHECKS:-0}"
 TEST_AGY=0

@@ -3,9 +3,9 @@ set -euo pipefail
 
 CLAUDE_VERSION=2.1.346
 CLAUDE_SHA256=b76dfbed1b73751a5485bb8d44ea15325854909ac82010a77143b6210c220d06
-AGY_VERSION=1.5.31
-AGY_SHA256=e7d3e36a732ab4feca4021f6443ed154999314ae6674a250c7fee2c8acb05aec
-IMAGE_TAG="${IMAGE_TAG:-slack-agent-linux:claude2.1.346-agy1.5.31}"
+AGY_VERSION=1.6.2
+AGY_SHA256=d44ab3fb5911bb0d5cf11ec64b53c6bb5f53d2958b01431c99ab3c3750052fab
+IMAGE_TAG="${IMAGE_TAG:-slack-agent-linux:claude2.1.346-agy1.6.2}"
 
 REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 CLAUDE_BIN_PATH="${CLAUDE_BIN_PATH:-$HOME/.local/share/claude/versions/$CLAUDE_VERSION}"

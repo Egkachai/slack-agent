@@ -107,3 +107,9 @@ paste a secret into the chat; secrets go in `.env.setup`.
   `live` key, only for the turn running in the token's thread (`src/live.ts`, capped).
 - The App Home tab (`src/home.ts`) is seen by everyone in the workspace: it lists only public
   channels (`isPublicChannel`) and the viewer's own DM, never a private channel's threads or routines.
+- Linux Docker runtime (`template/Dockerfile.linux`): keep `LABEL coolify.managed="true"` on the image
+  and `coolify.managed=false` on sandbox containers. A Coolify host deletes unused images without the
+  label every night, and removes stopped containers that have it (transcripts included).
+- `scripts/build-linux-image.sh` pins the Claude and agy binaries by SHA-256 and reads them from the
+  host. agy updates itself, so a rebuild may need a new pin (all places that name the image tag too).
+- `scripts/canary0-linux.sh` uses the service's ports: stop `slack-agent.service` first, start it after.

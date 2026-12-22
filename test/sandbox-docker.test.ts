@@ -90,6 +90,8 @@ test('docker create applies the hardened runtime flags and labels', async (t) =>
     ['--dns', '1.1.1.1'],
     ['--dns', '8.8.8.8'],
     ['--label', 'slack_agent=1'],
+    // Coolify's nightly cleanup removes stopped containers labelled coolify.managed=true.
+    ['--label', 'coolify.managed=false'],
     ['--label', `slack_channel=${launchData.channel}`],
     ['--label', `slack_thread=${launchData.threadTs}`],
   ]) {
@@ -381,4 +383,9 @@ test('garbage collection removes only stale non-running agent containers and ski
     'status=dead',
   ])
   assert.deepEqual(calls.at(-1)!.args, ['rm', 'old-container', 'old-created'])
+})
+
+test('the Linux image is marked so a Coolify cleanup on the same host keeps it', () => {
+  const dockerfile = readFileSync('template/Dockerfile.linux', 'utf8')
+  assert.match(dockerfile, /^LABEL coolify\.managed="true"$/m)
 })

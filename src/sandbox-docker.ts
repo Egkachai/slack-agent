@@ -102,13 +102,16 @@ export async function launchDockerTurn(env: Env, launch: Launch, exec: DockerExe
       '--pids-limit=256',
       '--label',
       'slack_agent=1',
+      // The image says coolify.managed=true to survive cleanup; a sandbox must not inherit it.
+      '--label',
+      'coolify.managed=false',
       '--label',
       `slack_channel=${launch.channel}`,
       '--label',
       `slack_thread=${launch.threadTs}`,
       '--label',
       `slack_last_used=${Date.now()}`,
-      env.SANDBOX_TEMPLATE || 'slack-agent-linux:claude2.1.346-agy1.5.31',
+      env.SANDBOX_TEMPLATE || 'slack-agent-linux:claude2.1.346-agy1.6.2',
       'sleep',
       'infinity',
     ])
