@@ -115,10 +115,12 @@ sign-in with that in mind. Three things follow from it:
 - **The web UI sees everything**, private channels and channel secrets' names included. It is behind
   Cloudflare Access with a policy that lets in only you; keep it that way ([Web UI](#web-ui)).
 
-## GitHub App (required)
+## GitHub App (required for GitHub-backed memory)
 
-The bot keeps its memory in a private GitHub repo and reaches it through a GitHub App you make. The
-same App lets it clone your repos, push a branch and open a pull request.
+On Cloudflare Workers, the bot keeps its memory in a private GitHub repo and reaches it through a
+GitHub App you make. The same App lets it clone your repos, push a branch, open a pull request, and
+follow PRs via webhooks. (On the self-hosted Node runtime with `MEMORY_BACKEND=local-git`, the
+GitHub App is optional and only needed for GitHub/PR workflows.)
 
 0. Create the memory repo first: **GitHub > New repository**, name it (for example `my-bot-memory`),
    make it **Private**, and tick **Add a README** (the bot cannot write to an empty repo).
